@@ -1,7 +1,7 @@
 import { build } from "./build.mjs";
 import { identity, root, results, waitFor } from "../harness.mjs";
 import assert from "node:assert/strict";
-import { copyFile, mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, rm, mkdir, rmdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { once } from "node:events";
 import { spawn, execFileSync } from "node:child_process";
@@ -22,15 +22,15 @@ const tree = [1, 2].map((n) => ({
   title: "临时书签 " + n,
   url: "https://example.invalid/" + n,
 }));
-function socket(auth, all) {
+function socket(auth, all, root = scope) {
   const ws = new WebSocket("ws://" + endpoint + "/v1/sync", { headers: { Origin: source } });
   all.push(ws);
   let snapshots = 0;
   const send = () => {
     snapshots++;
-    ws.send(JSON.stringify({ type: "snapshot", root: scope, tree }));
+    ws.send(JSON.stringify({ type: "snapshot", root, tree }));
   };
-  ws.onopen = () => ws.send(JSON.stringify({ ...auth, protocol: 1, root: scope }));
+  ws.onopen = () => ws.send(JSON.stringify({ ...auth, protocol: 1, root }));
   ws.onmessage = (e) => {
     const data = JSON.parse(e.data);
     if (data.type === "ready" || data.type === "scan") send();
@@ -102,7 +102,14 @@ async function start({ binary, dir, id }) {
         70,
       );
     } catch (e) {
-      console.error("Unexpected isolated DOM", latest);
+      console.error(
+        "Unexpected isolated DOM",
+        latest?.page,
+        latest?.title,
+        latest?.width,
+        latest?.height,
+        latest?.overflow,
+      );
       throw e;
     }
     assert(!latest.overflow);
@@ -192,6 +199,10 @@ export async function exercise(test) {
     const main = await expect((d) => d.text.includes("添加浏览器"));
     assert.equal(main.width, 900);
     assert.equal(main.height, 640);
+    const validAccent = await ui(
+      "window.__TAURI_INTERNALS__.invoke('system_accent').then(n=>Number.isInteger(n)&&n>=0&&n<=0xffffff)",
+    );
+    assert(validAccent, "WebKit should receive the system accent in sRGB");
     await delay(500);
     const initial = await win();
     assert(initial.visible && !initial.active);
@@ -199,7 +210,7 @@ export async function exercise(test) {
     assert.equal((await win()).reads, initial.reads, "actual visible WebView must not poll");
     const tray = () => command("tray");
     report.menuEmpty = await tray();
-    assert.equal(report.menuEmpty.home.label, "尚未添加浏览器");
+    assert.equal(report.menuEmpty.open.label, "打开 Bookmark Hub");
     assert(!report.menuEmpty.scan.enabled && !report.menuEmpty.pause.enabled);
     for (const browser of ["Chrome", "Edge", "Ego Lite"])
       assert.match(report.menuEmpty[browser].label, /添加/);
@@ -232,8 +243,10 @@ export async function exercise(test) {
     await expect((d) => d.text.includes("静默"));
     assert(await checked("notifications"), "quiet delivery is enabled");
     await capture("settings");
-    await click(".permission-actions button:last-child");
+    assert(await ui('document.querySelectorAll(".permission-actions button").length===1'));
+    await toggle("notifications");
     await expect((d) => !d.text.includes("静默"));
+    assert(!(await checked("notifications")), "one switch also disables quiet delivery");
     await command("mode", 0);
     for (const key of ["notifications", "login"]) {
       await toggle(key);
@@ -283,7 +296,7 @@ export async function exercise(test) {
       stamp: (await action("preview", { operation: join })).stamp,
     });
     await waitFor(async () => (await status()) === "synced");
-    await menu("home");
+    await menu("open");
     await expect((d) => d.text.includes("2 个书签"));
     const first = client.count();
     await command("wake");
@@ -302,7 +315,7 @@ export async function exercise(test) {
     await waitFor(async () => (await status()) === "synced");
     await menu("scan");
     await expect((d) => d.text.includes("手动核对书签"));
-    await waitFor(async () => (await tray()).home.label === "1 个浏览器已同步");
+    await waitFor(async () => (await tray()).Chrome.label.endsWith("已同步"));
     report.menuSynced = await tray();
     assert(report.menuSynced.scan.enabled && report.menuSynced.pause.enabled);
     assert.match(report.menuSynced.Chrome.label, /已同步/);
@@ -322,7 +335,9 @@ export async function exercise(test) {
       const page = i % 3;
       const now = performance.now();
       await menu(["settings", "activity", "history"][page]);
+      const dispatchedMs = Math.round(performance.now() - now);
       await waitFor(async () => (await win()).loads === visibleBefore.loads + i + 1);
+      const loadedMs = Math.round(performance.now() - now);
       await expect((d) => d.page === ["设置", "操作日志", "备份与恢复"][page]);
       const state = await win();
       const ms = Math.round(performance.now() - now);
@@ -332,6 +347,8 @@ export async function exercise(test) {
       );
       report.opens.push({
         number: i + 1,
+        dispatchedMs,
+        loadedMs,
         ms,
         footprint: state.footprint,
         releasedFootprint: released.footprint,
@@ -386,6 +403,18 @@ export async function exercise(test) {
     assert.equal((await win()).alerts, 1);
     report.menuBlocked = await command("tray");
     assert.match(report.menuBlocked.Chrome.label, /需要处理/);
+    for (const state of [report.menuEmpty, report.menuSynced, report.menuPaused, report.menuBlocked]) {
+      assert(!state.home && !state.unavailable, "no extra clickable summary");
+      for (const id of ["open", "scan", "pause", "activity", "history", "settings", "quit"]) {
+        assert.equal(state[id].column, 0, id + " lacks native template icon, action or AX label");
+      }
+      const column = state.Chrome.column;
+      assert(column > 0, "missing native tab stop");
+      for (const id of ["Chrome", "Edge", "Ego Lite"]) {
+        assert.equal(state[id].column, column, id + " status column not aligned");
+        assert(state[id].label.startsWith(id + "\t"));
+      }
+    }
     assert(!(await win()).exists, "alerts must not create UI until clicked");
     await command("notify");
     await waitFor(async () => (await win()).loads === 2);
@@ -396,6 +425,79 @@ export async function exercise(test) {
     assert.equal((await action("history")).length, 1);
     assert.equal((await action("status")).revision, 1);
     report.restart = await win();
+    // Recreate a mixed set of three roots after the notification scenario.
+    // Each socket already holds the original two synthetic links, so the
+    // active center remains at v1 and does not require any emulated writes.
+    const names = ["Edge", "Chrome", "Ego Lite"];
+    for (const [index, name] of names.entries()) {
+      const root =
+        index === 1
+          ? { ...scope, title: "书签栏", syncing: true }
+          : {
+              id: "2",
+              title: "阅读清单",
+              path: (index === 0 ? "收藏夹栏" : "书签栏") + " / 阅读清单",
+              syncing: index === 0,
+              folderType: null,
+            };
+      const { code } = await action("code");
+      const pair = await fetch("http://" + endpoint + "/v1/pair", {
+        method: "POST",
+        headers: { origin: source, "content-type": "application/json" },
+        body: JSON.stringify({ name, root, code, protocol: 1 }),
+      });
+      assert.equal(pair.status, 200);
+      socket(await pair.json(), app.sockets, root);
+      await waitFor(async () =>
+        (await action("status")).clients.some((c) => c.name === name && c.status === "pending"),
+      );
+    }
+    await expect((d) => d.text.includes("准备合并书签"));
+    await app.click(".summary .primary");
+    await expect((d) => d.title === "预览合并" && d.text.includes("只看变化"));
+    assert(await app.ui('document.querySelector(".modal-actions .primary").disabled'));
+    await app.click(".scope-accept input");
+    await app.click(".modal-actions .primary");
+    await waitFor(async () => {
+      const s = await action("status");
+      return s.clients.length === 3 && s.clients.every((c) => c.status === "synced") && s.revision === 1;
+    });
+    await expect(
+      (d) => !d.title && d.text.includes("所选目录直接对应") && names.every((n) => d.text.includes(n)),
+    );
+    await waitFor(() => app.ui('!document.querySelector(".toast")'));
+    report.menuAll = await command("tray");
+    for (const name of names) {
+      assert.equal(report.menuAll[name].label, name + "\t已同步");
+      assert.equal(report.menuAll[name].column, report.menuAll.Chrome.column);
+    }
+    await capture("three");
+    await app.menu("activity");
+    await expect((d) => d.page === "操作日志" && d.text.includes("合并新浏览器"));
+    await waitFor(() => app.ui('document.querySelectorAll(".log-filters select").length===2'));
+    await capture("activity");
+    assert(
+      await app.ui(`(() => {
+      const [source,result]=document.querySelectorAll(".log-filters select");
+      if(![source,result].every(el=>el instanceof HTMLSelectElement && el.clientHeight>=30))return false;
+      source.value="Chrome";
+      source.dispatchEvent(new Event("change",{bubbles:true}));
+      return true;
+    })()`),
+    );
+    await waitFor(() =>
+      app.ui(
+        'document.querySelector(".log-filters select").value==="Chrome" && [...document.querySelectorAll("button.event-row")].every(row=>row.innerText.includes("Chrome"))',
+      ),
+    );
+    await app.click("button.event-row");
+    await expect((d) => d.title === "操作详情");
+    await app.click('dialog button[aria-label="关闭"]');
+    await expect((d) => d.page === "操作日志" && !d.title);
+    assert(await app.ui('document.querySelector(".log-filters select").value==="Chrome"'));
+    console.log(
+      "Three native browser rows, mixed scope confirmation, system selection and retained filters passed",
+    );
     console.log(
       "Silent paired launch, notification deduplication, click and cleanup passed",
       report.restart,
@@ -413,6 +515,26 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     id = "local.bookmarkhub.check" + randomBytes(5).toString("hex");
   try {
     const product = build({ root, dir, id, port });
+    // Fail SQLite startup in this *new*, isolated fixture, then remove only
+    // our empty directory. The service warning must not be a second action.
+    const obstacle = dir + "/data/bookmarks.sqlite";
+    await mkdir(obstacle);
+    const failed = await start({ ...product, dir, id });
+    try {
+      const rows = await failed.command("tray");
+      assert.equal(rows.unavailable.label, "同步服务不可用");
+      assert.equal(rows.unavailable.column, 0);
+      assert(!rows.home && !rows.unavailable.enabled && rows.open.enabled && rows.quit.enabled);
+      assert(!rows.scan.enabled && !rows.pause.enabled && !rows.Chrome.enabled);
+      await failed.menu("settings");
+      await failed.expect((d) => d.page === "设置");
+      await failed.menu("open");
+      await failed.expect((d) => d.page === "同步概览" && d.text.includes("重试连接"));
+      console.log("Unavailable service is visible without a duplicate action");
+    } finally {
+      await failed.stop();
+    }
+    await rmdir(obstacle);
     await exercise({ ...product, dir, id });
   } finally {
     await rm(dir, { recursive: true, force: true });

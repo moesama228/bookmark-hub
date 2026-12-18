@@ -75,20 +75,18 @@ export function build({ root, dir, id, port }) {
     ".invoke_handler(tauri::generate_handler!",
     ".on_page_load(|_,p|{if matches!(p.event(),tauri::webview::PageLoadEvent::Finished) {LOADS.fetch_add(1,Ordering::Relaxed);}}).invoke_handler(tauri::generate_handler!",
   );
-  const pos = body.indexOf("fn reveal_path("),
-    end = body.indexOf("#[tauri::command]", pos);
-  assert(pos > 0 && end > pos);
-  body =
-    body.slice(0, pos) +
-    'fn reveal_path(_: &Path)->Result<(),String>{Err("simulated".into())}\n' +
-    body.slice(end);
+  body = replace(
+    body,
+    /^fn reveal_path\(.*?^\}/ms,
+    'fn reveal_path(_: &Path)->Result<(),String>{Err("simulated".into())}',
+  );
   body = body.replace("process::Command,", "");
   writeFileSync(main, body);
   const menu = code + "menu.rs";
   writeFileSync(
     menu,
     replace(
-      replace(read(menu), "fn selection(", "pub(super) fn selection("),
+      replace(read(menu), "fn native_menu(", "pub(super) fn native_menu("),
       ".build(app)?;",
       ".build(app)?; tray.set_visible(false)?; app.manage(super::ProbeMenu(menu.clone()));",
     ),
@@ -104,7 +102,7 @@ export function build({ root, dir, id, port }) {
   // This adapter has no OS service or defaults access. An alpha-zero window is
   // ordered behind the user's windows to exercise the real visible-event path.
   cpSync(import.meta.dirname + "/shim.m", code + "macos.m");
-  for (const file of ["main.rs", "lifecycle.rs", "macos.m", "menu.rs"]) {
+  for (const file of ["main.rs", "lifecycle.rs", "macos.m", "menu.rs", "menu.m"]) {
     const modified = read(code + file);
     for (const unsafe of [
       "app_data_dir",

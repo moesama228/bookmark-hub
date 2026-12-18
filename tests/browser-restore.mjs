@@ -129,6 +129,8 @@ try {
   assert.match(await ui.locator(".risk").innerText(), /确认清空 Chrome/);
   await ui.locator(".risk input").check();
   await click("清空并解除配对");
+  await ui.locator('main[aria-label="同步概览"]').waitFor();
+  await ui.getByRole("status").filter({ hasText: "已隔离目标浏览器" }).waitFor();
   await waitFor(async () => (await e.admin("status")).clients.length === 2);
   const state = await e.sync(2);
   assert.equal(state.revision, 1);

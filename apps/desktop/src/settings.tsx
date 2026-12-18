@@ -8,13 +8,13 @@ const options = [
   {
     key: "login",
     title: "登录时自动启动",
-    description: "登录 Mac 后在菜单栏运行，已配对的浏览器会自动连接。",
+    description: "登录 Mac 后在菜单栏运行，自动连接已配对的浏览器。",
     Icon: Power,
   },
   {
     key: "notifications",
     title: "异常通知",
-    description: "遇到拦截或写入失败时提醒。通知中不显示书签名称和网址。",
+    description: "拦截或写入失败时提醒，不显示书签名称和网址。",
     Icon: Bell,
   },
 ] as const;
@@ -56,7 +56,7 @@ export function Settings({ help }: { help: () => void }) {
   return (
     <section className="settings">
       <h1>设置</h1>
-      <h2>这台 Mac</h2>
+      <h2>启动与通知</h2>
       <div className="list">
         {options.map(({ key, title, description, Icon }) => {
           const value = actual?.[key];
@@ -73,7 +73,7 @@ export function Settings({ help }: { help: () => void }) {
                   <>
                     <p className="approval" role="status" id={key + "-status"}>
                       {value === "quiet"
-                        ? "系统已静默投递。请在「通知」里选择横幅或提醒。"
+                        ? "通知已静默，不会弹出横幅或提醒。"
                         : "尚未启用，请在系统设置中允许。"}
                     </p>
                     <div className="permission-actions">
@@ -84,30 +84,29 @@ export function Settings({ help }: { help: () => void }) {
                         打开系统设置
                         <ExternalLink />
                       </button>
-                      <button className="text" disabled={!!pending} onClick={() => void load(key)}>
-                        {value === "quiet" ? "停用通知" : "取消启用"}
-                      </button>
+                      {value === "approval" && (
+                        <button className="text" disabled={!!pending} onClick={() => void load(key)}>
+                          取消启用
+                        </button>
+                      )}
                     </div>
                   </>
                 )}
                 {value === "unavailable" && <p>请从已安装的应用包打开此设置。</p>}
               </div>
-              {pending === key ? (
-                <Spinner />
-              ) : (
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={value === "on" || value === "quiet"}
-                  className="switch"
-                  aria-labelledby={key + "-label"}
-                  aria-describedby={key + "-note" + (approval ? " " + key + "-status" : "")}
-                  disabled={!!pending || !value || value === "unavailable" || approval}
-                  onClick={() => void load(key)}
-                >
-                  <span />
-                </button>
-              )}
+              <button
+                type="button"
+                role="switch"
+                aria-busy={pending === key}
+                aria-checked={value === "on" || value === "quiet"}
+                className="switch"
+                aria-labelledby={key + "-label"}
+                aria-describedby={key + "-note" + (approval ? " " + key + "-status" : "")}
+                disabled={!!pending || !value || value === "unavailable" || value === "approval"}
+                onClick={() => void load(key)}
+              >
+                <span>{pending === key && <Spinner />}</span>
+              </button>
             </div>
           );
         })}
@@ -120,7 +119,7 @@ export function Settings({ help }: { help: () => void }) {
           </button>
         </Warning>
       )}
-      <h2>后台运行</h2>
+      <h2>关于 Bookmark Hub</h2>
       <div className="list">
         <div className="setting">
           <span className="setting-icon">
@@ -128,7 +127,7 @@ export function Settings({ help }: { help: () => void }) {
           </span>
           <div>
             <b>关闭窗口后继续同步</b>
-            <p>可从菜单栏重新打开。Mac 唤醒后会自动核对，已暂停的同步保持暂停。</p>
+            <p>从菜单栏重新打开。唤醒 Mac 后自动核对，暂停状态保留。</p>
           </div>
         </div>
         <button className="setting" onClick={help}>

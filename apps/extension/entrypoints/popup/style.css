@@ -1,24 +1,53 @@
+:root {
+  color-scheme: light dark;
+  font:
+    14px/1.48 -apple-system,
+    BlinkMacSystemFont,
+    "PingFang SC",
+    system-ui,
+    sans-serif;
+  --ink: #1c1d21;
+  --muted: #545862;
+  --accent: #0866da;
+  --link: #075cbd;
+  --surface: white;
+  --panel: #f2f3f6;
+  --edge: #dddfe5;
+  --green: #057454;
+  --danger: #b32b2a;
+  --warn: #fff2ee;
+  --back: #eff2f9;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ink: #f6f6f9;
+    --muted: #c7c9d2;
+    --link: #86bdff;
+    --surface: #26272b;
+    --panel: #343539;
+    --edge: #45464f;
+    --green: #65e1b8;
+    --danger: #ff998e;
+    --warn: #462c29;
+    --back: #19191b;
+  }
+}
 * {
   box-sizing: border-box;
 }
 body {
+  font: inherit;
   width: 356px;
   max-width: 100%;
   margin: 0;
-  background: #fff;
-  color: #1b263d;
-  font:
-    13px/1.55 -apple-system,
-    BlinkMacSystemFont,
-    "PingFang SC",
-    sans-serif;
+  color: var(--ink);
+  background: var(--surface);
 }
 header {
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 14px 18px 12px;
-  border-bottom: 1px solid #e8edf4;
+  gap: 8px;
+  padding: 14px 19px 0;
 }
 strong {
   font-size: 16px;
@@ -26,22 +55,30 @@ strong {
 }
 header span {
   margin-left: auto;
-  color: #63718a;
-  font-size: 12px;
+  color: var(--muted);
+  font-size: 13px;
 }
 main {
-  padding: 12px 20px 8px;
+  padding: 17px 20px 18px;
 }
 h1 {
-  font-size: 20px;
+  font-size: 21px;
   letter-spacing: -0.4px;
-  line-height: 1.4;
-  margin: 0 0 10px;
+  line-height: 1.35;
+  margin: 0 0 6px;
+  font-weight: 600;
 }
 label {
-  display: block;
-  margin: 11px 0 4px;
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin: 12px 0 5px;
   font-weight: 550;
+}
+label span {
+  font-size: 13px;
+  color: var(--muted);
+  font-weight: 400;
 }
 input,
 select,
@@ -49,159 +86,161 @@ button {
   font: inherit;
   display: block;
   width: 100%;
-  height: 38px;
+  height: 36px;
   color: inherit;
-  border: 1px solid #cdd6e3;
+  border: 0;
   border-radius: 9px;
-  background: #fff;
-  padding: 0 10px;
+  background: var(--panel);
+  padding: 0 11px;
+}
+[hidden] {
+  display: none;
 }
 select {
-  padding-right: 4px;
+  padding-right: 7px;
+  text-overflow: ellipsis;
 }
 input {
   letter-spacing: 5px;
   font-size: 18px;
+  font-variant-numeric: tabular-nums;
 }
 input::placeholder {
   letter-spacing: 0;
-  font-size: 13px;
+  font-size: 14px;
+  color: var(--muted);
 }
 :focus-visible {
-  outline: 3px solid #769cff;
+  outline: 2px solid var(--link);
   outline-offset: 2px;
 }
 button {
-  cursor: pointer;
-  background: #245de4;
-  color: #fff;
-  font-weight: 600;
-  margin-top: 12px;
-  border: none;
-  transition: background 0.15s;
+  background: var(--accent);
+  color: white;
+  font-weight: 550;
+  margin-top: 16px;
+  transition: filter 0.14s;
 }
 button:hover {
-  background: #1848b9;
+  filter: brightness(0.93);
 }
 button:disabled {
-  opacity: 0.68;
-  cursor: default;
+  opacity: 0.65;
 }
 p {
-  margin: 5px 0 0;
-  font-size: 12px;
-  color: #5a6881;
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: var(--muted);
   overflow-wrap: anywhere;
+}
+button + p {
+  text-align: center;
+  margin-top: 9px;
 }
 dl {
   display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 12px 8px;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 12px;
   padding: 15px 0;
-  border-block: 1px solid #edf0f5;
+  border-block: 1px solid var(--edge);
 }
 dt {
-  color: #606f88;
+  color: var(--muted);
 }
 dd {
   text-align: right;
   overflow-wrap: anywhere;
   margin: 0;
+  font-variant-numeric: tabular-nums;
 }
 summary {
   margin-top: 16px;
-  cursor: pointer;
-  color: #526580;
+  cursor: default;
+  color: var(--muted);
+  font-size: 13px;
 }
 [role="alert"] {
-  color: #a12e20;
-  background: #fff3ef;
+  color: var(--danger);
+  background: var(--warn);
   border-radius: 8px;
-  padding: 7px;
+  padding: 8px 10px;
 }
 .secondary {
-  background: #f3f6fb;
-  color: #ac3024;
+  background: var(--panel);
+  color: var(--danger);
 }
-.secondary:hover {
-  background: #ffe9e5;
+#status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
-@media (prefers-color-scheme: dark) {
-  body {
-    background: #1d2330;
-    color: #eff4ff;
-  }
-  header,
-  dl {
-    border-color: #394458;
-  }
-  header span,
-  p,
-  dt,
-  summary {
-    color: #bbcae0;
-  }
-  select,
-  input {
-    color-scheme: dark;
-    background: #242e40;
-    border-color: #51617a;
-  }
+#status:before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--muted);
 }
-
+#status[data-state="synced"]:before {
+  background: var(--green);
+}
+#status[data-state="blocked"]:before {
+  background: var(--danger);
+}
 html.setup {
   min-height: 100%;
-  background: #f3f4f7;
+  background: radial-gradient(ellipse at top, var(--surface), transparent 80%), var(--back);
   display: grid;
   place-items: center;
-  padding: 24px 12px;
+  padding: 20px 12px;
 }
 .setup body {
-  width: min(420px, calc(100vw - 24px));
-  border-radius: 18px;
+  width: min(440px, calc(100vw - 24px));
+  border-radius: 21px;
   box-shadow:
-    0 10px 36px #1b27330e,
-    0 1px 4px #11223312;
+    0 12px 46px #1b273310,
+    0 0 0 1px #77778820;
 }
 .setup main {
-  padding: 20px 25px 24px;
+  padding: 24px 28px 26px;
 }
 .setup header {
-  padding: 18px 25px;
+  padding: 24px 28px 0;
 }
 .setup label {
-  margin-top: 16px;
-  font-size: 14px;
+  margin-top: 18px;
 }
-.setup p {
-  font-size: 13px;
+.setup h1 {
+  font-size: 24px;
 }
 .setup input,
 .setup select,
 .setup button {
   height: 40px;
 }
-.setup input {
-  font-variant-numeric: tabular-nums;
-}
 .setup button {
-  margin-top: 18px;
-  font-size: 14px;
+  margin-top: 20px;
 }
-.setup button + p {
-  text-align: center;
-  margin-top: 10px;
-}
-.setup .setup-note {
-  line-height: 1.65;
-}
-@media (prefers-color-scheme: dark) {
-  html.setup {
-    background: #191a1b;
+@media (max-height: 580px) {
+  .setup main {
+    padding: 14px 23px 16px;
   }
-  .setup body {
-    background: #292a2c;
-    box-shadow: 0 0 0 1px #404045;
+  .setup header {
+    padding: 14px 23px 0;
+  }
+  .setup label {
+    margin-top: 9px;
+  }
+  .setup input,
+  .setup select,
+  .setup button {
+    height: 34px;
+  }
+  .setup button {
+    margin-top: 12px;
+  }
+  html.setup {
+    padding: 12px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

@@ -1,6 +1,7 @@
 // FFI test double. Never activate the app, broadcast wake events, write
 // preferences, register login items or request system notification permission.
 #import <AppKit/AppKit.h>
+#import <CoreText/CoreText.h>
 #import <WebKit/WebKit.h>
 #include <libproc.h>
 #include <sys/resource.h>
@@ -9,6 +10,28 @@ typedef void (*BHAction)(void);
 typedef void (*BHReply)(uint64_t, int);
 static BHAction onWake, onOpen;
 static int login, alerts, delivered, cleared, mode;
+// Read the real, hidden status menu, not just the Rust model. A command must
+// have a template icon, a browser a measured status column. Both must expose
+// their full title to accessibility and keep the standard native menu item.
+double probe_menu_column(void *raw, size_t index) {
+  NSMenu *menu = (__bridge NSMenu *)raw;
+  NSMenuItem *item = [menu itemAtIndex:(NSInteger)index];
+  if (item.view || !item.image || !item.action || !item.target ||
+      ![item.accessibilityLabel isEqualToString:item.title]) return -1;
+  NSRange tab = [item.title rangeOfString:@"\t"];
+  if (tab.location == NSNotFound) return item.image.isTemplate ? 0 : -2;
+  NSAttributedString *title = item.attributedTitle;
+  if (![title.string isEqualToString:item.title]) return -3;
+  CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)title);
+  CGFloat column = CTLineGetOffsetForStringIndex(line, NSMaxRange(tab), NULL);
+  CFRelease(line);
+  return column;
+}
+int probe_menu_action(void *raw, size_t index) {
+  NSMenu *menu = (__bridge NSMenu *)raw;
+  NSMenuItem *item = [menu itemAtIndex:(NSInteger)index];
+  return item.enabled && item.target && [NSApp sendAction:item.action to:item.target from:item];
+}
 void bh_frame(void *raw) {
   NSWindow *window=(__bridge NSWindow *)raw;
   window.alphaValue=0;

@@ -1,0 +1,45 @@
+.history-tabs {
+  width: max-content;
+}
+.history-tabs button {
+  flex: auto;
+}
+.history-tabs + p {
+  margin: 14px 0 18px;
+}
+.history-row {
+  grid-template-columns: 32px minmax(0, 1fr) auto auto;
+}
+.history-row + .history-row {
+  border-top: 1px solid var(--line);
+}
+.history-icon,
+.setting-icon,
+.step > span {
+  display: grid;
+  place-items: center;
+  background: var(--wash);
+  color: var(--link);
+  width: 32px;
+  height: 32px;
+  border-radius: var(--corner);
+}
+.history-icon svg,
+.setting-icon svg {
+  width: 18px;
+  height: 18px;
+}
+.changes {
+  font-size: var(--small);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--secondary);
+}
+@media (max-width: 700px) {
+  .history-tabs {
+    width: 100%;
+  }
+  .history-row .changes {
+    text-align: right;
+  }
+}

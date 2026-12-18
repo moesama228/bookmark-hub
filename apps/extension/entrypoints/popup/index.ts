@@ -19,13 +19,11 @@ let choices: Scope[] = [];
 const updateScope = () => {
   const selected = choices[scope.selectedIndex];
   $("scope-info").textContent =
-    (selected?.folderType
-      ? "同步整个栏内的内容，不复制栏本身。"
-      : "只同步文件夹内的内容，不复制文件夹本身。") +
+    (selected?.folderType ? "同步整栏内容，不复制外层目录。" : "只同步文件夹内的内容。") +
     (selected?.syncing === true
-      ? "此目录会通过浏览器账号同步，其他端的书签也可能上传。"
+      ? "账号同步可能上传其他端的书签。"
       : selected?.syncing === false
-        ? "此目录保存在本机。目标浏览器可能启用账号同步。"
+        ? "本机目录，其他浏览器可能会上传到账号。"
         : "请核对该目录的账号同步设置。");
 };
 scope.addEventListener("change", updateScope);
@@ -66,6 +64,8 @@ async function render() {
       : info?.error
         ? "等待连接"
         : "正在连接";
+  $("status").dataset.state =
+    info?.revokedId || info?.error ? "offline" : c?.verifyFailed ? "blocked" : (c?.status ?? "reading");
   $("browser").textContent = pair.name;
   $("root").textContent =
     c?.root.path || pair.root.path || c?.root.title || pair.root.title || "未命名文件夹";

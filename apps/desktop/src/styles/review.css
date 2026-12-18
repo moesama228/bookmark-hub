@@ -1,0 +1,291 @@
+.modal-body:has(.plan) {
+  scroll-padding-top: 52px;
+}
+.plan {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.plan > .warning {
+  margin: 0;
+}
+.review-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 115px;
+  color: var(--secondary);
+}
+.join-order,
+.field,
+.restore-selection,
+.diff-heading,
+.diff-heading span,
+.tree-tools,
+.diffs button b {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.join-order,
+.field {
+  font-weight: 500;
+}
+.join-order p,
+.common-scope span,
+.diff-heading span,
+.scope-grid span,
+.single-scope p,
+.order-note {
+  color: var(--secondary);
+  font-size: var(--small);
+  font-weight: 400;
+}
+.join-order .field {
+  white-space: nowrap;
+  flex: none;
+}
+.join-order .select {
+  width: 126px;
+}
+.scope-box,
+.conflict,
+.candidates {
+  border-radius: var(--corner);
+  padding: 11px 12px;
+  background: var(--panel);
+}
+.common-scope,
+.single-scope {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.common-scope span:last-child {
+  margin-left: auto;
+}
+.scope-grid {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.scope-grid > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.scope-grid > div + div {
+  border-left: 1px solid var(--edge);
+  padding-left: 12px;
+}
+.scope-grid + p {
+  font-size: var(--small);
+}
+.conflict p,
+.candidates p {
+  margin-top: 6px;
+}
+.candidates summary {
+  color: var(--link);
+}
+.candidates label {
+  display: grid;
+  grid-template-columns: 1fr minmax(0, 45%);
+  gap: 16px;
+  align-items: center;
+  margin-top: 10px;
+}
+.plan .segmented button {
+  min-height: 31px;
+  font-size: var(--body);
+}
+.restore-selection,
+.diff-heading {
+  justify-content: space-between;
+}
+.restore-selection .text {
+  flex: none;
+}
+.restore-selection + .scope-note {
+  margin: 0;
+}
+.choose-version {
+  align-self: flex-start;
+  font-size: var(--body);
+}
+.diff-heading {
+  margin: 3px 0 9px;
+}
+.diff-heading span {
+  gap: 5px;
+}
+.diff-heading svg {
+  width: 14px;
+}
+.diffs {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.diffs button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  text-align: left;
+  justify-content: start;
+  min-width: 0;
+  border-radius: var(--corner);
+  box-shadow: inset 0 0 0 1px var(--edge);
+  padding: 9px 12px;
+  white-space: normal;
+}
+.diffs button:hover {
+  background: var(--hover);
+}
+.diffs button[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 1.5px var(--focus);
+  background: var(--wash);
+}
+.diffs button b {
+  gap: 6px;
+}
+.diffs .browser-icon {
+  width: 23px;
+  height: 23px;
+}
+@media (max-width: 720px) {
+  .diffs:has(button:nth-child(4)) button {
+    padding-inline: 8px;
+  }
+  .diffs:has(button:nth-child(4)) b {
+    gap: 4px;
+    font-size: var(--small);
+  }
+  .diffs:has(button:nth-child(4)) .browser-icon {
+    width: 19px;
+    height: 19px;
+  }
+}
+.diffs button span {
+  font-size: var(--small);
+  font-weight: 400;
+  color: var(--secondary);
+}
+.diffs [aria-pressed="true"] span {
+  color: var(--link);
+}
+.diffs button .has-deletion {
+  color: var(--red);
+  font-weight: 550;
+}
+.review-body > .tiny {
+  margin-top: 10px;
+}
+.tree-tools {
+  gap: 15px;
+  position: sticky;
+  z-index: 1;
+  top: -20px;
+  background: var(--surface);
+  padding-block: 10px;
+  margin-top: -10px;
+}
+.review-body .tree-tools {
+  margin: 2px 0 0;
+}
+.tree-list {
+  border: 1px solid var(--line);
+  border-radius: var(--corner);
+  overflow: clip;
+}
+.tree-list:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.tree-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: start;
+  gap: 9px;
+  text-align: left;
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 0;
+  white-space: normal;
+}
+.tree-row + .tree-row {
+  border-top: 1px solid var(--line);
+}
+.tree-row svg {
+  color: var(--secondary);
+  align-self: flex-start;
+  margin-top: 2px;
+}
+.tree-row svg.folder {
+  color: var(--link);
+}
+.tree-content {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+.tree-content small {
+  color: var(--secondary);
+  font-weight: 400;
+}
+.tree-content b {
+  font-weight: 500;
+}
+.tree-row em {
+  margin-left: auto;
+  color: var(--link);
+  font-style: normal;
+  font-size: var(--small);
+  flex: none;
+}
+.tree-row em.red {
+  color: var(--red);
+}
+button.tree-row:hover {
+  background: var(--wash);
+}
+button.tree-row:focus-visible {
+  outline-offset: -2px;
+}
+.order-note {
+  margin-bottom: 8px;
+}
+.empty-note {
+  text-align: center;
+  padding: 22px;
+}
+@media (max-height: 670px) {
+  .modal-body:has(.plan) {
+    padding-block: 14px;
+  }
+  .tree-tools {
+    top: -14px;
+  }
+  .plan {
+    gap: 10px;
+  }
+  .diffs button {
+    padding: 7px 11px;
+    gap: 2px;
+  }
+  .diff-heading {
+    margin: 0 0 7px;
+  }
+  .scope-box {
+    padding-block: 8px;
+  }
+  .tree-row {
+    padding-block: 7px;
+  }
+}

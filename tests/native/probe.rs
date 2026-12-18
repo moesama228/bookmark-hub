@@ -9,18 +9,33 @@ fn menu_snapshot(h: &AppHandle) -> Value {
     use serde_json::json;
     use tauri::menu::MenuItemKind;
     let mut rows = json!({});
-    for item in h.state::<ProbeMenu>().0.items().unwrap() {
+    let native = &h.state::<ProbeMenu>().0;
+    for (index, item) in native.items().unwrap().iter().enumerate() {
         let (label, enabled) = match &item {
             MenuItemKind::MenuItem(i) => (i.text().unwrap(), i.is_enabled().unwrap()),
             MenuItemKind::Icon(i) => (i.text().unwrap(), i.is_enabled().unwrap()),
             _ => continue,
         };
         let id: &str = item.id().as_ref();
-        rows[id] = json!({"label": label, "enabled": enabled});
+        let column = unsafe { probe_menu_column(menu::native_menu(native), index) };
+        rows[id] = json!({"label": label, "enabled": enabled, "column": column});
     }
     rows
 }
+fn select_menu(h: &AppHandle, id: &str) -> Value {
+    let native = &h.state::<ProbeMenu>().0;
+    let items = native.items().unwrap();
+    if let Some(i) = items.iter().position(|item| item.id().as_ref() == id) {
+        if unsafe { probe_menu_action(menu::native_menu(native), i) } != 0 {
+            return Value::Bool(true);
+        }
+    }
+    serde_json::json!({"error":format!("missing or disabled menu item {id}")})
+}
+#[link(name = "CoreText", kind = "framework")]
 unsafe extern "C" {
+    fn probe_menu_column(ptr: *mut std::ffi::c_void, index: usize) -> f64;
+    fn probe_menu_action(ptr: *mut std::ffi::c_void, index: usize) -> i32;
     fn probe_show(ptr: *mut std::ffi::c_void);
     fn probe_wake();
     fn probe_open();
@@ -70,7 +85,7 @@ fn probe_start(handle: AppHandle) {
                         unsafe { probe_snapshot(w.unwrap().ns_window().unwrap(),file.as_ptr()) };
                         return;
                     },
-                    "menu"=>{menu::selection(&h,x["value"].as_str().unwrap());json!(true)},
+                    "menu"=>select_menu(&h,x["value"].as_str().unwrap()),
                     "close"=>{w.unwrap().close().unwrap();json!(true)},
                     "race"=>{REOPEN.store(true,Ordering::Relaxed);json!(true)},
                     "mode"=>{unsafe{probe_mode(x["value"].as_i64().unwrap() as i32)};json!(true)},

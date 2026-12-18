@@ -48,6 +48,19 @@ fn reveal_path(folder: &Path) -> Result<(), String> {
     }
     Ok(())
 }
+unsafe extern "C" {
+    fn bh_accent() -> u32;
+}
+
+// Synchronous Tauri commands run on the main thread. AppKit resolves the
+// current control tint there. No defaults or preference files are accessed.
+#[tauri::command]
+fn system_accent() -> Option<u32> {
+    // SAFETY: no arguments or borrowed pointers. The bridge also checks the thread.
+    let rgb = unsafe { bh_accent() };
+    (rgb <= 0xffffff).then_some(rgb)
+}
+
 #[tauri::command]
 fn reveal_connector(app: AppHandle) -> Result<String, String> {
     let folder = connector_path(&app)?;
@@ -86,6 +99,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             control,
             reveal_connector,
+            system_accent,
             lifecycle::claim_destination,
             macos::preferences,
             macos::system_settings,

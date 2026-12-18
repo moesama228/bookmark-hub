@@ -32,6 +32,13 @@ try {
         .filter((el) => el.scrollWidth > el.clientWidth + 1)
         .map((el) => el.className || el.tagName),
     );
+    if (page === ui)
+      assert(
+        await page
+          .locator(".brand span")
+          .evaluate((el) => el.clientHeight <= parseFloat(getComputedStyle(el).lineHeight) + 1),
+        "single-line brand",
+      );
     if (overflow.length) problems.push("overflow-" + name + ": " + overflow.join(","));
     await page.screenshot({ path: results + "/" + name + ".png" });
     if (axe) {
@@ -150,9 +157,40 @@ try {
   await ui.locator(".risk input").waitFor();
   await shot("resolve-delete");
   assert.match(await ui.locator(".risk").innerText(), /确认从 Edge、Ego Lite 各删除 18 项/);
-  assert(await button("同步删除 18 项").isDisabled());
+  assert(await button("确认同步删除").isDisabled());
+  const removed = ui.locator(".diffs .has-deletion");
+  assert.equal(await removed.count(), 2);
+  assert(
+    await removed.evaluateAll((nodes) =>
+      nodes.every(
+        (n) =>
+          n.innerText.includes("删除 18") &&
+          getComputedStyle(n).color === getComputedStyle(document.querySelector(".check.risk")).color,
+      ),
+    ),
+  );
   await ui.locator(".risk input").check();
-  await click("同步删除 18 项");
+  await ui.setViewportSize({ width: 640, height: 520 });
+  await ui.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+  await shot("resolve-delete-compact");
+  const visibleFooter = await ui.locator(".modal-actions").evaluate((el) => {
+    const [risk, cancel, confirm] = [...el.children].map((child) => child.getBoundingClientRect());
+    return (
+      risk.left >= 0 &&
+      risk.right + 6 <= cancel.left &&
+      cancel.right + 6 <= confirm.left &&
+      confirm.right <= innerWidth &&
+      [risk, cancel, confirm].every((box) => box.top > 0 && box.bottom <= innerHeight)
+    );
+  });
+  assert(visibleFooter, "consent and both actions must fit the smallest window");
+  assert(await button("确认同步删除").isEnabled());
+  await ui.locator(".risk input").uncheck();
+  assert(await button("确认同步删除").isDisabled());
+  await ui.locator(".risk input").check();
+  await ui.setViewportSize({ width: 806, height: 620 });
+  await ui.emulateMedia({ colorScheme: "light" });
+  await click("确认同步删除");
   status = await env.sync(3, status.revision + 1);
   assert(!JSON.stringify(await consistent(pages)).includes("工作"));
   await click("备份与恢复");
@@ -180,6 +218,8 @@ try {
   await ui.locator('.review-body[aria-busy="false"]').waitFor();
   await shot("restore");
   await click("恢复所选内容");
+  await ui.locator('main[aria-label="同步概览"]').waitFor();
+  await ui.getByRole("status").filter({ hasText: "正在核对各端书签" }).waitFor();
   status = await env.sync(3, status.revision + 1);
   assert(JSON.stringify(await consistent(pages)).includes("工作"));
   await ui.locator(".client").last().click();

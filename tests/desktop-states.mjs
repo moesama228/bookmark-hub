@@ -1,0 +1,381 @@
+// A deterministic UI fault injection test. No extension, host, real profiles,
+// clipboard access or OS permissions are involved.
+import { chromium } from "playwright";
+import { EventEmitter } from "node:events";
+import os from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
+import assert from "node:assert/strict";
+import { uiServer } from "./ui-server.mjs";
+import { browsers, checkBrowserHome, results, waitFor } from "./harness.mjs";
+
+checkBrowserHome(process.env, os.userInfo().homedir);
+await mkdir(results, { recursive: true });
+const clients = browsers.map((name, i) => ({
+  name,
+  id: name,
+  root: {
+    title: i === 0 ? "书签栏" : "项目",
+    path: i === 0 ? "书签栏" : "书签栏 / 项目",
+    folderType: i === 0 ? "bookmarks-bar" : null,
+    syncing: i !== 2,
+  },
+  active: false,
+  online: true,
+  fresh: true,
+  status: "pending",
+  pending: 0,
+  revision: 0,
+  folders: 1,
+  bookmarks: 1,
+  checked: 0,
+}));
+const state = { clients, revision: 0, paused: false, folders: 0, bookmarks: 0, activityVersion: 0 };
+const changes = new EventEmitter();
+const operations = [];
+const delta = { added: ["book"], removed: [], changed: [], moved: [], reordered: [] };
+let fail = false;
+let slow;
+let duplicates = false;
+let generating;
+let codes = 0;
+let canceled = 0;
+let scanning;
+let scans = 0;
+let scanFailure = false;
+let canceling;
+const reordered = {
+  id: 80,
+  time: Date.now(),
+  revision: 1,
+  source: "Edge",
+  kind: "edit",
+  title: "调整顺序和名称",
+  note: "",
+  results: [],
+  steps: 1,
+};
+function preview(operation) {
+  const target = [
+    { id: "book", parent: "", title: operation.primary + " 的收藏", url: "https://example.invalid/" },
+  ];
+  return {
+    stamp: operation.primary,
+    target,
+    current: [],
+    delta,
+    changes: clients.map(({ id, name }) => ({ id, name, online: true, before: [], delta })),
+  };
+}
+const errors = [];
+const browser = await chromium.launch({
+  headless: true,
+  args: ["--use-mock-keychain", "--disable-sync", "--disable-background-networking"],
+});
+const server = await uiServer({
+  changes,
+  admin: async (type, params) => {
+    if (type === "status") return state;
+    if (type === "scan") {
+      scans++;
+      if (scanning) await scanning;
+      if (scanFailure) throw Error("本次核对请求失败");
+      return null;
+    }
+    if (type === "code") {
+      codes++;
+      if (generating) await generating;
+      state.code = { code: "123456", expires: Date.now() + 300000 };
+      return state.code;
+    }
+    if (type === "cancelCode") {
+      canceled++;
+      if (canceling) await canceling;
+      state.code = null;
+      return null;
+    }
+    if (type === "preview") {
+      if (slow) await slow;
+      if (fail) throw Error("读取失败，请重试");
+      const plan = preview(params.operation);
+      if (duplicates) {
+        const id = "b";
+        const tree = [{ id, title: "另一个标题", url: "https://example.invalid/" }];
+        if (params.operation.choices?.[id]) throw Error("候选书签已变化，请重新选择");
+        return {
+          ...plan,
+          sources: [{ tree }],
+          candidates: [{ client: "Chrome", incoming: id, matches: ["book"] }],
+        };
+      }
+      return plan;
+    }
+    if (type === "apply") {
+      operations.push(params);
+      throw Error("方案已过期，请重新预览");
+    }
+    if (type === "cancelReview") return null;
+    if (["activity", "activityTrail"].includes(type)) return [reordered];
+    if (type === "activityDetail")
+      return [
+        {
+          kind: "排序",
+          before: { name: "旧名称 / 子目录", order: ["甲", "乙"] },
+          after: { name: "新名称 / 子目录", order: ["乙", "甲"] },
+        },
+      ];
+    if (["history", "recent"].includes(type)) return [];
+    errors.push("Unexpected request " + type);
+    throw Error(type);
+  },
+});
+try {
+  const ui = await browser.newPage({
+    viewport: { width: 640, height: 520 },
+    locale: "zh-CN",
+    reducedMotion: "reduce",
+  });
+  ui.on("pageerror", (e) => errors.push(e.message));
+  ui.setDefaultTimeout(4500);
+  const button = (name) => ui.getByRole("button", { name, exact: true });
+  const click = (name) => button(name).click();
+  await ui.goto(server.origin);
+  await click("预览合并");
+  const confirm = ui.locator(".scope-accept input");
+  await confirm.check();
+  assert(await button("备份并合并").isEnabled());
+  let finish;
+  slow = new Promise((resolve) => {
+    finish = resolve;
+  });
+  await ui.selectOption(".field select", "Edge");
+  assert(await ui.locator(".modal-actions .primary").isDisabled());
+  const stale = await ui.locator(".tree-row").count();
+  fail = true;
+  finish();
+  await button("重新预览").waitFor();
+  assert.equal(stale, 0, "old changes were visible while the new plan was loading");
+  assert.equal(await ui.locator(".tree-row").count(), 0, "failed load retained an unrelated plan");
+  assert.equal(await confirm.count(), 0);
+  assert.equal(operations.length, 0);
+  fail = false;
+  await click("重新预览");
+  await ui.getByText("Edge 的收藏").waitFor();
+  assert(!(await confirm.isChecked()));
+  await confirm.check();
+  await click("备份并合并");
+  await ui.getByText("方案已过期，请重新预览").waitFor();
+  assert.deepEqual(operations, [{ operation: { kind: "join", primary: "Edge" }, stamp: "Edge" }]);
+  assert.equal(await ui.locator(".tree-row").count(), 0);
+  await click("重新预览");
+  await confirm.waitFor();
+  assert(!(await confirm.isChecked()));
+  await confirm.check();
+  state.paused = true;
+  changes.emit("changed");
+  await ui.getByText(/同步已暂停，请返回/).waitFor();
+  assert(await button("备份并合并").isDisabled());
+  state.paused = false;
+  changes.emit("changed");
+  await ui.getByText(/同步已暂停，请返回/).waitFor({ state: "hidden" });
+  assert(!(await confirm.isChecked()), "pause must invalidate previous consent");
+  await ui.keyboard.press("Meta+3");
+  await ui.getByRole("dialog").waitFor();
+  await ui.keyboard.press("Escape");
+  assert(await button("预览合并").evaluate((el) => el === document.activeElement));
+  await ui.keyboard.press("Meta+2");
+  await ui.keyboard.press("Meta+f");
+  assert(await ui.locator(".log-filters input").evaluate((el) => el === document.activeElement));
+  await ui.keyboard.press("Meta+3");
+  await ui.locator('main[aria-label="备份与恢复"]').waitFor();
+  await ui.keyboard.press("Meta+1");
+  await button("预览合并").waitFor();
+  duplicates = true;
+  await click("预览合并");
+  await ui.locator(".candidates summary").click();
+  await ui.locator(".candidates select").selectOption("book");
+  await ui.getByText("候选书签已变化，请重新选择").waitFor();
+  await click("重置重复项选择");
+  await ui.locator(".candidates").waitFor();
+  assert(!(await confirm.isChecked()));
+  await click("取消");
+  duplicates = false;
+  state.clients = [
+    {
+      ...clients[0],
+      status: "blocked",
+      active: true,
+      issue: { kind: "write", message: "写入未完成", conflicts: [] },
+    },
+  ];
+  state.revision = 1;
+  changes.emit("changed");
+  await click("处理变更");
+  await button("重试").waitFor();
+  await click("查看差异");
+  await button("保留中心版本").waitFor();
+  await click("取消");
+  state.clients = [];
+  state.revision = 0;
+  changes.emit("changed");
+  await ui.locator(".intro").waitFor();
+  let issueCode;
+  generating = new Promise((resolve) => (issueCode = resolve));
+  await click("添加浏览器");
+  await waitFor(() => codes === 1);
+  assert.equal(
+    await ui.locator("dialog[open]").count(),
+    1,
+    "first request should reserve the pairing dialog",
+  );
+  assert(await button("关闭").isDisabled());
+  await ui.keyboard.press("Meta+3");
+  await ui.keyboard.press("Escape");
+  assert.equal(await ui.locator("dialog[open]").count(), 1);
+  issueCode();
+  await ui.locator(".code").waitFor();
+  state.code = null;
+  changes.emit("changed");
+  let resume;
+  generating = new Promise((resolve) => (resume = resolve));
+  await click("重新生成配对码");
+  await ui.keyboard.press("Escape");
+  assert(await button("关闭").isDisabled());
+  resume();
+  await ui.locator(".code").waitFor();
+  let cancelComplete;
+  canceling = new Promise((resolve) => (cancelComplete = resolve));
+  await ui.keyboard.press("Escape");
+  await waitFor(() => canceled === 1);
+  assert.equal(
+    await ui.locator("dialog[open]").count(),
+    1,
+    "block a new request until revocation completes",
+  );
+  cancelComplete();
+  await ui.locator("dialog").waitFor({ state: "hidden" });
+  assert.equal(codes, 2);
+  assert.equal(state.code, null);
+  await click("添加浏览器");
+  await ui.locator(".code").waitFor();
+  state.clients = clients.slice(0, 1);
+  state.code = null;
+  changes.emit("changed");
+  await ui.locator("dialog").waitFor({ state: "hidden" });
+  await click("添加浏览器");
+  await ui.locator(".code").waitFor();
+  assert.equal(canceled, 1, "successful pairing consumes the code without a second cancellation");
+  assert.equal(codes, 4);
+  await click("关闭");
+  await ui.locator("dialog").waitFor({ state: "hidden" });
+  assert.equal(canceled, 2);
+  assert.equal(operations.length, 1);
+  state.revision = 1;
+  state.clients = clients.map((c) => ({
+    ...c,
+    revision: 1,
+    active: true,
+    checked: Date.now(),
+    status: "synced",
+    root: { ...c.root, path: "书签栏 / " + "例子".repeat(150) },
+  }));
+  changes.emit("changed");
+  let finishScan;
+  scanning = new Promise((resolve) => (finishScan = resolve));
+  scanFailure = true;
+  await click("立即核对");
+  await waitFor(() => scans === 1);
+  assert.equal(await button("已请求核对").count(), 0, "an unanswered request must not show success");
+  assert(await button("请求中…").isDisabled());
+  await ui.keyboard.press("Meta+r");
+  finishScan();
+  await ui.getByText("本次核对请求失败").waitFor();
+  assert.equal(scans, 1);
+  assert.equal(await button("已请求核对").count(), 0);
+  scanFailure = false;
+  await click("立即核对");
+  await button("已请求核对").waitFor();
+  assert.equal(scans, 2);
+  const widths = [640, 710, 711, 780, 781, 806, 900, 1440];
+  for (const width of widths) {
+    await ui.setViewportSize({ width, height: width < 781 ? 520 : 640 });
+    assert(
+      await ui.locator("main").evaluate((el) => el.scrollWidth === el.clientWidth),
+      "wide folder at " + width,
+    );
+    assert.equal(await ui.locator(".client-scope[title]").count(), 3);
+  }
+  // System contrast and reduced-motion choices must survive density changes
+  // without changing settings on the machine running this test.
+  for (const colorScheme of ["light", "dark"]) {
+    await ui.emulateMedia({ colorScheme, contrast: "more", reducedMotion: "reduce" });
+    await ui.setViewportSize({ width: 640, height: 520 });
+    const adapted = await ui.evaluate(() => {
+      const style = getComputedStyle(document.documentElement);
+      const token = (key) => style.getPropertyValue(key).trim();
+      return (
+        matchMedia("(prefers-contrast: more)").matches &&
+        token("--line") === token("--secondary") &&
+        token("--edge") === token("--secondary") &&
+        getComputedStyle(document.querySelector(".client"))
+          .transitionDuration.split(",")
+          .every((value) => value.trim() === "0s") &&
+        document.querySelector("main").scrollWidth === document.querySelector("main").clientWidth
+      );
+    });
+    assert(adapted, "missing increased contrast or reduced motion in " + colorScheme);
+  }
+  await ui.emulateMedia({ colorScheme: "light", contrast: "no-preference" });
+  await click("操作日志");
+  await ui.getByLabel("操作来源").selectOption("Bookmark Hub");
+  await ui.getByLabel("操作结果").selectOption("other");
+  for (const width of widths) {
+    await ui.setViewportSize({ width, height: width < 781 ? 520 : 640 });
+    assert(await ui.locator("main").evaluate((el) => el.scrollWidth === el.clientWidth));
+    const clipped = await ui.locator(".log-filters select").evaluateAll((controls) => {
+      const ctx = document.createElement("canvas").getContext("2d");
+      return controls
+        .filter((el) => {
+          const css = getComputedStyle(el);
+          ctx.font = css.fontWeight + " " + css.fontSize + " " + css.fontFamily;
+          return Array.from(el.options).some(
+            (o) =>
+              ctx.measureText(o.text).width >
+              el.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight),
+          );
+        })
+        .map((el) => el.getAttribute("aria-label"));
+    });
+    assert.deepEqual(clipped, [], "truncated menu at " + width);
+  }
+  await click("重置筛选");
+  assert.equal(await ui.getByLabel("操作来源").inputValue(), "");
+  assert.equal(await ui.getByLabel("操作结果").inputValue(), "");
+  await ui.locator("button.event-row").first().click();
+  await ui.locator(".change-block summary").click();
+  const sides = ui.locator(".orders .change-side");
+  assert.match(await sides.first().innerText(), /旧名称 \/ 子目录/);
+  assert.match(await sides.last().innerText(), /新名称 \/ 子目录/);
+  await click("关闭");
+  assert.deepEqual(errors, []);
+  const report = {
+    stalePlanRemoved: true,
+    retryRequiresNewConsent: true,
+    pauseInvalidatesConsent: true,
+    duplicateRecovery: true,
+    writeDiff: true,
+    codeRevoked: true,
+    orderedPairing: true,
+    renamedOrderPaths: true,
+    shortcuts: true,
+    focusReturns: true,
+    scanAcknowledgment: true,
+    highContrast: true,
+    reducedMotion: true,
+    viewportWidths: widths,
+  };
+  await writeFile(results + "/desktop-states.json", JSON.stringify(report, null, 2));
+  console.log("Desktop fault injection", report);
+} finally {
+  server.close();
+  await browser.close();
+}

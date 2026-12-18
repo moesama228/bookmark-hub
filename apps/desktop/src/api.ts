@@ -101,3 +101,9 @@ export async function prepareBrowser(browser: string) {
     };
   return invoke<Installation>("prepare_browser", { browser });
 }
+
+export function systemAccent() {
+  return import.meta.env.MODE === "test"
+    ? Promise.resolve(null)
+    : invoke<number | null>("system_accent");
+}

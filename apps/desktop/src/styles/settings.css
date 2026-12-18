@@ -1,0 +1,116 @@
+main > .settings {
+  max-width: 740px;
+}
+.settings h2 {
+  margin: var(--gap) 0 10px;
+}
+.setting {
+  width: 100%;
+  display: grid;
+  align-items: center;
+  gap: 14px;
+  grid-template-columns: 32px minmax(0, 1fr) auto;
+  text-align: left;
+  padding: 16px;
+}
+.setting + .setting {
+  border-top: 1px solid var(--line);
+}
+.setting p,
+.about {
+  font-size: var(--small);
+  margin-top: 3px;
+}
+.setting b {
+  font-size: var(--label);
+  font-weight: 550;
+}
+.setting-icon {
+  background: #737583;
+  color: white;
+}
+.setting-icon.login {
+  background: #1973de;
+}
+.setting-icon.notifications {
+  background: #db454f;
+}
+.setting-icon:has(.lucide-book-open) {
+  background: #7b62d4;
+}
+.switch {
+  background: #878790;
+  min-height: 23px;
+  width: 38px;
+  border-radius: 99px;
+  justify-content: flex-start;
+  padding: 2px;
+}
+.switch[aria-checked="true"] {
+  background: var(--accent);
+}
+.switch span {
+  background: white;
+  border-radius: 50%;
+  color: var(--secondary);
+  display: grid;
+  place-items: center;
+  width: 19px;
+  height: 19px;
+  box-shadow: 0 1px 3px #0003;
+  transition: transform var(--ease);
+}
+.switch[aria-checked="true"] span {
+  transform: translateX(15px);
+}
+.switch[aria-checked="true"]:disabled {
+  opacity: 0.88;
+}
+.setting .approval {
+  color: var(--orange);
+  margin-top: 7px;
+}
+.permission-actions,
+.about {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.permission-actions {
+  margin-top: 4px;
+}
+.about {
+  justify-content: center;
+  color: var(--secondary);
+  margin: 26px 0 0;
+}
+.about img {
+  width: 23px;
+  height: 23px;
+}
+article summary {
+  padding: 11px 12px;
+}
+article summary::-webkit-details-marker {
+  display: inline-block;
+}
+article details + details {
+  border-top: 1px solid var(--line);
+}
+article p {
+  margin: 0 15px 14px 28px;
+  line-height: 1.7;
+}
+@media (max-width: 760px), (max-height: 570px) {
+  .setting {
+    padding: 11px 12px;
+    gap: 10px;
+  }
+  .settings h2 {
+    margin: 18px 0 8px;
+  }
+  .about {
+    margin-top: 16px;
+  }
+}

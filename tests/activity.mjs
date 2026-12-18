@@ -34,7 +34,10 @@ try {
         .filter((el) => el.scrollWidth > el.clientWidth + 1)
         .map((el) => el.className || el.tagName),
     );
-    checks[name] = { violations: violations.map((v) => [v.id, v.nodes.map((n) => n.target)]), overflow };
+    checks[name] = {
+      violations: violations.map((v) => [v.id, v.nodes.map((n) => n.target)]),
+      overflow,
+    };
     assert.deepEqual(checks[name], { violations: [], overflow: [] });
   };
   await ui.setViewportSize({ width: 806, height: 620 });
@@ -43,7 +46,11 @@ try {
   await ui.getByText("还没有操作记录").waitFor();
   await shot("activity-empty");
   const add = (page, title, parentId = "1", url) =>
-    page.evaluate((opts) => chrome.bookmarks.create(opts), { parentId, title, ...(url ? { url } : {}) });
+    page.evaluate((opts) => chrome.bookmarks.create(opts), {
+      parentId,
+      title,
+      ...(url ? { url } : {}),
+    });
   const folder = (await add(edge, "test")).id,
     other = (await add(ego, "test")).id;
   await add(edge, "研究笔记", folder, "https://example.invalid/notes");
@@ -73,7 +80,9 @@ try {
   const reorder = (page, index) =>
     page.evaluate(
       async (index) =>
-        chrome.bookmarks.move((await chrome.bookmarks.search({ title: "test-child" }))[0].id, { index }),
+        chrome.bookmarks.move((await chrome.bookmarks.search({ title: "test-child" }))[0].id, {
+          index,
+        }),
       index,
     );
   await reorder(edge, 0);
@@ -100,7 +109,15 @@ try {
   await ui.locator("button.event-row").first().filter({ hasText: "调整" }).waitFor();
   await shot("activity");
   await ui.locator("button.event-row").first().click();
-  await ui.locator(".orders").waitFor();
+  const order = ui
+    .locator(".change-block")
+    .filter({ has: ui.locator(".orders") })
+    .first();
+  await order.waitFor();
+  assert(!(await order.locator(".orders").isVisible()));
+  await order.locator("summary").click();
+  await order.locator(".orders").waitFor();
+  assert.equal(await order.locator(".orders ol").count(), 2);
   await shot("activity-order");
   await ui.keyboard.press("Escape");
   await ui.getByLabel("操作来源").selectOption("Chrome");
@@ -149,6 +166,21 @@ try {
       .evaluate((el) => el.getBoundingClientRect().bottom < window.innerHeight - 20),
   );
   await shot("activity-hold");
+  assert.equal(await ui.locator(".diagnostics[open], .change-block[open]").count(), 0);
+  await ui.locator(".change-block summary").first().click();
+  await ui.locator(".positions").first().waitFor();
+  await ui.locator(".diagnostics summary").click();
+  await ui.locator(".time-note").waitFor();
+  assert.match(await ui.locator(".diagnostics dl").innerText(), /总耗时/);
+  await ui.waitForFunction(() => {
+    const first = document.querySelector(".diagnostics dd");
+    return (
+      first.getBoundingClientRect().bottom <= first.closest(".modal-body").getBoundingClientRect().bottom
+    );
+  });
+  await shot("activity-technical");
+  await ui.locator(".diagnostics summary").click();
+  await ui.locator(".change-block summary").first().click();
   const timeline = ui.locator(".trail-toggle");
   assert.equal(await timeline.getAttribute("aria-expanded"), "false");
   await timeline.click();
@@ -159,6 +191,17 @@ try {
   await shot("activity-cancel");
   await click("关闭");
   await click("重置筛选");
+  const canceled = ui.locator("button.event-row").filter({ hasText: "已取消" }).first();
+  const displayed = await canceled.locator(".log-title b").innerText();
+  assert.match(displayed, /^取消预览 · /);
+  for (const query of ["取消预览", displayed]) {
+    await ui.getByLabel("搜索操作日志").fill(query);
+    await waitFor(async () => (await ui.locator("button.event-row").count()) === 1);
+    await canceled.waitFor();
+    assert.equal(await canceled.locator(".log-title b").innerText(), displayed);
+    await click("重置筛选");
+    await ui.locator("button.event-row").nth(1).waitFor();
+  }
   await ui.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
   await shot("activity-dark");
   await click("下一页");

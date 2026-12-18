@@ -14,31 +14,28 @@
     <main>
       <form hidden id="pair">
         <h1>连接这台 Mac</h1>
-        <p class="setup-note" hidden id="setup-note">
-          连接器已加载。在 Bookmark Hub 中点「添加浏览器」获取配对码。使用 Ego Lite
-          时，请手动选择浏览器名称。
-        </p>
-        <label for="name">当前浏览器</label>
+        <p class="setup-note" hidden id="setup-note">在桌面应用点「添加浏览器」获取配对码。</p>
+        <label for="name">当前浏览器<span>使用 Ego Lite 时请手动选择</span></label>
         <select id="name">
           <option>Chrome</option>
           <option>Edge</option>
           <option>Ego Lite</option>
         </select>
         <label for="scope">同步目录</label>
-        <select id="scope" required></select>
+        <select id="scope" aria-describedby="scope-info" required></select>
         <p id="scope-info"></p>
-        <label for="code">桌面应用中的配对码</label>
+        <label for="code">配对码</label>
         <input
           required
           autocomplete="one-time-code"
           maxlength="7"
           inputmode="numeric"
           id="code"
-          placeholder="6 位数字"
+          placeholder="桌面应用中的 6 位数字"
         />
         <p id="error" role="alert" hidden></p>
         <button type="submit">连接到 Bookmark Hub</button>
-        <p>配对后只读，请回到桌面应用确认合并。</p>
+        <p>配对后只读，在桌面应用确认后才会写入。</p>
       </form>
       <section id="connected" hidden>
         <h1 id="status"></h1>

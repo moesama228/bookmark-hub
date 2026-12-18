@@ -1,0 +1,189 @@
+.browsers .browser-icon {
+  width: 24px;
+  height: 24px;
+}
+.browsers button {
+  font-size: var(--body);
+  min-height: 36px;
+}
+.browsers:has(button:only-child) {
+  padding: 0;
+  background: none;
+}
+.browsers button:only-child {
+  justify-content: start;
+  box-shadow: none;
+  padding-left: 0;
+  font-size: var(--heading);
+}
+.step {
+  display: grid;
+  grid-template-columns: 26px 1fr;
+  gap: 12px;
+  margin-top: 22px;
+}
+.step > span {
+  display: grid;
+  place-items: center;
+  background: var(--wash);
+  color: var(--link);
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  font-weight: 600;
+}
+.step h3 {
+  line-height: 26px;
+}
+.optional {
+  margin-left: 10px;
+  font-size: var(--small);
+  font-weight: 400;
+  color: var(--secondary);
+}
+.setup-line,
+.install-actions,
+.codebox,
+.pair-safety,
+.client-detail,
+.connector-manager summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.setup-line {
+  flex-wrap: wrap;
+  margin: 7px 0 4px;
+  gap: 4px 10px;
+  color: var(--secondary);
+}
+.address {
+  min-height: 26px;
+  padding: 0;
+  gap: 5px;
+  color: var(--link);
+  font-weight: 500;
+}
+.address svg {
+  width: 14px;
+  height: 14px;
+}
+.address:hover span {
+  text-decoration: underline;
+}
+.install-actions {
+  margin-top: 12px;
+}
+.setup-status {
+  margin-top: 8px;
+  color: var(--secondary);
+  font-size: var(--small);
+}
+.step h3 + p {
+  margin-top: 5px;
+  margin-bottom: 11px;
+}
+.codebox {
+  background: var(--panel);
+  border-radius: var(--corner);
+  padding: 11px 14px;
+  gap: 15px;
+}
+.code {
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: 4px;
+  font-variant-numeric: tabular-nums;
+  user-select: all;
+}
+.codebox .tiny {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.pair-safety {
+  margin-top: 20px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  color: var(--secondary);
+  justify-content: center;
+  font-size: var(--small);
+  gap: 6px;
+}
+.pair-safety svg {
+  color: var(--green);
+}
+.client-detail {
+  gap: 14px;
+}
+.warning + .client-detail {
+  margin-top: 18px;
+}
+.client-detail .browser-icon {
+  width: 44px;
+  height: 44px;
+}
+.client-detail b {
+  font-size: var(--label);
+}
+.client-detail p {
+  font-size: var(--small);
+  margin-top: 3px;
+}
+.client-detail .status,
+.connector-manager summary span {
+  margin-left: auto;
+}
+.facts {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 10px;
+  margin-top: 20px;
+  padding: 16px;
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+.facts dt {
+  color: var(--secondary);
+}
+.facts dd {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.facts + p {
+  margin-top: 14px;
+}
+.connector-manager {
+  margin-top: 12px;
+}
+.connector-manager summary {
+  gap: 6px;
+  padding: 8px 2px;
+  list-style: none;
+}
+.connector-manager summary::-webkit-details-marker {
+  display: none;
+}
+.connector-manager summary svg {
+  color: var(--secondary);
+  transition: transform var(--ease);
+}
+.connector-manager[open] summary svg {
+  transform: rotate(90deg);
+}
+.connector-manager summary span {
+  color: var(--secondary);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.connector-manager :is(.setup-line, .install-actions, .setup-status) {
+  margin-left: 24px;
+}
+@media (max-height: 580px) {
+  .step {
+    margin-top: 14px;
+  }
+  .pair-safety {
+    padding-top: 10px;
+    margin-top: 12px;
+  }
+}

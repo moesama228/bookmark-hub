@@ -28,7 +28,11 @@ try {
     if (name !== "incident-list") {
       assert.equal(await ui.locator(".modal-body").evaluate((e) => e.scrollTop), 0, name);
       assert.equal(await ui.locator('.trail-step[aria-current="step"]').count(), 1);
-      assert.match(await ui.locator(".trail .wait").innerText(), /处理前等待 .+(秒|分)$/);
+      assert.match(await ui.locator(".trail .wait").textContent(), /处理前等待 .+(秒|分)$/);
+      assert.equal(
+        await ui.locator(".trail .wait").isVisible(),
+        (await ui.locator(".trail-toggle").getAttribute("aria-expanded")) === "true",
+      );
     }
     await ui.screenshot({ path: results + "/" + name + ".png" });
     const issues = (
@@ -90,8 +94,9 @@ try {
     if (local) {
       await click("采用 Chrome 的变更");
       await ui.locator(".risk input").check();
+      assert.match(await ui.locator(".risk").innerText(), /Edge、Ego Lite 各删除 2 项/);
     }
-    await click(local ? "同步删除 2 项" : "恢复 Chrome 的 2 项");
+    await click(local ? "确认同步删除" : "恢复 Chrome 的 2 项");
     await e.sync(3, local ? 2 : 1);
   };
   await remove();
@@ -133,7 +138,19 @@ try {
   await ui.getByLabel("操作结果").selectOption("issue");
   assert.equal(await rows.count(), 2);
   const steps = ui.locator(".trail-step");
+  const expand = async (label) => {
+    const toggle = ui.locator(".trail-toggle");
+    await toggle.waitFor();
+    assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+    assert.match(await toggle.innerText(), label);
+    assert(!(await steps.first().isVisible()));
+    await toggle.click();
+    await ui.locator(".trail .wait").waitFor();
+  };
   await rows.first().click();
+  await ui.locator(".trail-toggle").waitFor();
+  await shot("incident-summary");
+  await expand(/后续处理.*采用 Chrome.*已完成/);
   await steps.nth(1).waitFor();
   assert.match(await steps.nth(1).innerText(), /采用 Chrome/);
   assert.equal(await steps.count(), 2);
@@ -144,6 +161,7 @@ try {
   await click("关闭");
   assert.equal(await rows.count(), 2);
   await rows.last().click();
+  await expand(/后续处理.*保留中心版本.*已完成/);
   await steps.nth(1).waitFor();
   assert.match(await steps.nth(1).innerText(), /保留中心版本/);
   await ui.locator(".modal-body").evaluate((el) => el.scrollTo({ top: 85 }));
@@ -156,6 +174,7 @@ try {
   await click("关闭");
   await click("重置筛选");
   await rows.filter({ hasText: "采用 Chrome" }).first().click();
+  await expand(/起因.*Chrome/);
   await steps.first().click();
   await ui.locator(".receipt-status.skipped").nth(1).waitFor();
   await ui.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
@@ -194,6 +213,9 @@ try {
   await rows.first().click();
   await ui.getByText("旧版推断", { exact: true }).waitFor();
   await shot("incident-inferred");
+  await expand(/旧版推断/);
+  await ui.getByText(/根据旧版记录/).waitFor();
+  await shot("incident-inferred-expanded");
   assert.deepEqual(await scopes(), after);
   assert.deepEqual(await e.admin("history"), history);
   assert.deepEqual(errors, []);

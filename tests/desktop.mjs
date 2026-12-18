@@ -117,6 +117,14 @@ try {
   );
   await setup.locator("#scope option").first().waitFor({ state: "attached" });
   await setup.setViewportSize({ width: 900, height: 640 });
+  await setup.bringToFront();
+  assert(
+    await setup.evaluate(() =>
+      ["label", "select", "button"].every(
+        (selector) => parseFloat(getComputedStyle(document.querySelector(selector)).fontSize) >= 13,
+      ),
+    ),
+  );
   await inspect(setup, "connector-setup");
   await setup.setViewportSize({ width: 640, height: 520 });
   await setup.emulateMedia({ colorScheme: "dark" });
@@ -134,6 +142,7 @@ try {
     Object.defineProperty(navigator, "clipboard", {
       value: {
         async writeText(text) {
+          if (window.rejectCopy) throw Error("clipboard denied");
           window.copied = text;
         },
       },
@@ -155,19 +164,46 @@ try {
   await ui.getByRole("switch", { name: "登录时自动启动", checked: true }).waitFor();
   await ui.getByRole("switch", { name: "异常通知" }).click();
   await ui.getByRole("switch", { name: "异常通知", checked: true }).waitFor();
+  const switchShape = () =>
+    ui.getByRole("switch").evaluateAll((items) =>
+      items.every((el) => {
+        const css = getComputedStyle(el),
+          box = el.getBoundingClientRect();
+        const center = el.querySelector("span").getBoundingClientRect().x - box.x;
+        return (
+          [
+            css.borderTopLeftRadius,
+            css.borderBottomLeftRadius,
+            css.borderTopRightRadius,
+            css.borderBottomRightRadius,
+          ].every((r) => parseFloat(r) >= box.height / 2) &&
+          center > box.width / 3 === (el.getAttribute("aria-checked") === "true") &&
+          css.backgroundColor !== "transparent" &&
+          !css.backgroundColor.startsWith("rgba")
+        );
+      }),
+    );
+  await ui.getByRole("switch", { name: "异常通知" }).hover();
   await inspect(ui, "settings");
+  assert(await switchShape(), "hover should not override enabled switches or round only one edge");
   await ui.setViewportSize({ width: 640, height: 520 });
   await ui.emulateMedia({ colorScheme: "dark" });
+  await ui.getByRole("switch", { name: "登录时自动启动" }).hover();
   await inspect(ui, "settings-dark");
+  assert(await switchShape(), "login switch must stay rounded when hovered");
   await ui.evaluate(() => {
     window.testPermissions = { login: "approval", notifications: "quiet" };
     window.dispatchEvent(new Event("focus"));
   });
-  await ui.getByText(/系统已静默/).waitFor();
-  assert.equal(await ui.getByRole("switch", { disabled: true }).count(), 2);
+  await ui.getByText(/通知已静默/).waitFor();
+  assert.equal(await ui.getByRole("switch", { disabled: true }).count(), 1);
   assert.equal(await ui.getByRole("switch", { name: "异常通知", checked: true }).count(), 1);
   assert.equal(await ui.getByRole("switch", { name: "登录时自动启动", checked: false }).count(), 1);
+  assert(await ui.getByRole("switch", { name: "异常通知" }).isEnabled());
+  assert(await ui.getByRole("switch", { name: "登录时自动启动" }).isDisabled());
+  await ui.getByRole("switch", { name: "异常通知" }).hover();
   await inspect(ui, "settings-approval");
+  assert(await switchShape(), "approval and quiet states should differ in position");
   await ui.evaluate(() => {
     window.testPermissions = undefined;
     window.dispatchEvent(new Event("focus"));
@@ -192,6 +228,14 @@ try {
   assert.equal(await copied(), "/Applications/Bookmark Hub.app/Contents/Resources/connector");
   await button("复制").click();
   assert.equal(await copied(), await ui.locator(".code").innerText());
+  await ui.evaluate(() => (window.rejectCopy = true));
+  await button("复制扩展页地址 edge://extensions/").click();
+  await ui.getByRole("alert").filter({ hasText: "edge://extensions/" }).waitFor();
+  assert(await ui.getByRole("alert").evaluate((el) => getComputedStyle(el).userSelect !== "none"));
+  await ui.locator(".codebox button").click();
+  await ui.getByRole("alert").filter({ hasText: "手动输入" }).waitFor();
+  assert(!/\d{6}/.test(await ui.getByRole("alert").innerText()));
+  await ui.evaluate(() => (window.rejectCopy = false));
   await button("Ego Lite").click();
   await button("复制扩展页地址 chrome://extensions/").waitFor();
   await button("准备安装").waitFor();

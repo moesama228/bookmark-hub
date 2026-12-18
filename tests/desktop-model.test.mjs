@@ -1,0 +1,213 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { accentPalette } from "../apps/desktop/src/accent.ts";
+import { overview, canReview, mixedRoots, storage } from "../apps/desktop/src/presentation.ts";
+import {
+  duration,
+  related,
+  status,
+  total,
+  searchLog,
+  logTitle,
+} from "../apps/desktop/src/activityModel.ts";
+import {
+  previewRows,
+  deletionNotice,
+  diffLabel,
+  resolutionLabel,
+} from "../apps/desktop/src/reviewModel.ts";
+
+const client = {
+  id: "a",
+  name: "Chrome",
+  active: true,
+  online: true,
+  fresh: true,
+  checked: 1,
+  status: "synced",
+  revision: 9,
+  root: { folderType: "bookmarks-bar" },
+};
+const state = (overrides = {}, patch = {}) =>
+  overview({ revision: 9, clients: [{ ...client, ...overrides }], ...patch });
+
+test("overview only declares success for verified matching revisions", () => {
+  assert.equal(state().state, "synced");
+  for (const patch of [
+    { online: false },
+    { verifyFailed: true },
+    { revision: 8 },
+    { status: "reading" },
+    { status: "syncing" },
+    { detaching: true },
+    { active: false, status: "pending" },
+    { fresh: false },
+    { checked: 0 },
+    { pending: 2 },
+  ]) {
+    assert.notEqual(state(patch).state, "synced", JSON.stringify(patch));
+  }
+});
+test("a pending, unreachable browser must not approve a first merge", () => {
+  const pending = { ...client, status: "pending", active: false };
+  const join = overview({
+    revision: 0,
+    clients: [pending, { ...pending, id: "b", status: "offline", online: false }],
+  });
+  assert.equal(join.state, "join");
+  assert.equal(join.disabled, true);
+  assert.equal(overview({ revision: 0, clients: [pending] }).state, "first");
+  const ready = overview({ revision: 0, clients: [pending, { ...pending, id: "b" }] });
+  assert.equal(ready.primary, "a");
+  assert(!ready.disabled);
+  assert.equal(overview({ revision: 9, clients: [client, { ...pending, id: "b" }] }).primary, undefined);
+});
+test("pause and blocking conditions never offer destructive review to an ineligible browser", () => {
+  const blocked = { ...client, status: "blocked", issue: { kind: "delete" } };
+  assert.equal(state(blocked, { paused: true }).state, "paused");
+  assert.equal(state(blocked).state, "issue");
+  assert(canReview(blocked));
+  assert(canReview({ ...blocked, issue: { kind: "write" } }));
+  for (const patch of [
+    { online: false },
+    { fresh: false },
+    { verifyFailed: true },
+    { detaching: true },
+    { active: false },
+    { issue: { kind: "root" } },
+    { issue: null },
+  ])
+    assert(!canReview({ ...blocked, ...patch }));
+});
+test("a storage location is never inferred from a missing account flag", () => {
+  assert.equal(storage({ syncing: null }), "存储待核对");
+  assert.equal(storage({ syncing: false }), "本机");
+  assert.equal(storage({ syncing: true }), "浏览器账号");
+  assert(mixedRoots([client, { root: { folderType: null } }]));
+  assert(!mixedRoots([client, client]));
+});
+test("activity state distinguishes a past block, a later verified resolution and a canceled preview", () => {
+  const entry = { id: 1, incident: "a", time: 1000, kind: "blocked", results: [] };
+  const cancel = { ...entry, id: 2, time: 1020, kind: "cancel" };
+  const resolution = { ...entry, id: 4, time: 1100, kind: "resolve", results: [{ status: "verified" }] };
+  const other = { ...resolution, id: 3, incident: "b" };
+  assert.equal(related([entry, cancel, other], entry), undefined);
+  const rows = [entry, cancel, other, resolution];
+  assert.deepEqual(related(rows, entry), { event: resolution, next: true, wait: 100 });
+  assert.deepEqual(related(rows, resolution), { event: entry, next: false, wait: 100 });
+  assert.equal(related([entry, { ...resolution, time: 0 }], entry).wait, null);
+  const migrated = { ...entry, kind: "inherited" };
+  assert.equal(related([migrated, resolution], migrated).wait, null);
+  assert.deepEqual(
+    [entry, cancel, resolution].map((r) => status(r)[1]),
+    ["已拦截", "已取消", "已完成"],
+  );
+});
+test("the visible cancel title is searchable without dropping or duplicating real matches", async () => {
+  const canceled = { id: 18, kind: "cancel", title: "处理 Edge 的变更" };
+  const edit = { id: 19, kind: "edit", title: "新增书签", hit: "取消预览" };
+  const read = async (text) => (text ? [edit] : [edit, canceled]);
+  for (const q of ["取消预览", " 预览 · 处理 edge ", logTitle(canceled)]) {
+    assert.deepEqual(await searchLog(q, read), [edit, canceled]);
+  }
+  assert.deepEqual(await searchLog("取消", async () => [canceled]), [canceled]);
+  assert.deepEqual(await searchLog("取消配对", read), [edit]);
+});
+test("incomplete delivery is never counted as a completed duration", () => {
+  const receipt = { status: "verified", elapsed: 54 };
+  assert.equal(
+    total({
+      results: [receipt, { status: "skipped", elapsed: null }, { status: "unchanged", elapsed: null }],
+    }),
+    54,
+  );
+  assert.equal(total({ results: [receipt, { status: "pending", elapsed: null }] }), null);
+  assert.equal(duration(null), "—");
+  assert.equal(duration(0), "<1 毫秒");
+  assert.equal(duration(8874), "8.87 秒");
+  assert.equal(duration(60000), "1 分 0 秒");
+});
+const empty = { added: [], removed: [], moved: [], changed: [], reordered: [] };
+test("an edited, moved and reordered item is searchable by both paths and URLs", () => {
+  const folder = { id: "a", parent: "", title: "读取" };
+  const item = { id: "b", parent: "a", title: "Before", url: "https://old.invalid/" };
+  const after = { ...item, parent: "", title: "After", url: "https://new.invalid/" };
+  const delta = { ...empty, moved: ["b"], changed: ["b"], reordered: [""] };
+  const rows = previewRows([folder, after], [folder, item], delta);
+  assert.equal(rows.length, 2);
+  assert(rows[0].changed);
+  assert.equal(rows[1].mark, "修改、移动");
+  for (const match of ["读取 / before", "old.invalid", "after", "new.invalid"])
+    assert(rows[1].search.includes(match));
+});
+test("deleted entries keep the original title, location and peer-specific quantities", () => {
+  const delta = { ...empty, removed: ["a", "b"] };
+  const rows = previewRows(
+    [],
+    [
+      { id: "a", title: "目录", parent: "" },
+      { id: "b", parent: "a", title: "站点", url: "https://example.invalid/" },
+    ],
+    delta,
+  );
+  assert.equal(rows[1].path, "目录 / 站点");
+  assert(rows.every((row) => row.deleted));
+  const plan = {
+    delta,
+    changes: [
+      { name: "Edge", delta },
+      { name: "Ego Lite", delta },
+      { name: "Chrome", delta: empty },
+    ],
+  };
+  assert.equal(deletionNotice(plan), "确认从 Edge、Ego Lite 各删除 2 项");
+  assert.equal(diffLabel(empty), "保持原样");
+  assert.equal(resolutionLabel(plan, "a", "Chrome", "local"), "确认同步删除");
+  plan.changes[0].delta = { ...empty, removed: ["a"] };
+  assert.equal(deletionNotice(plan), "确认删除（中心版本 2 项、Edge 1 项、Ego Lite 2 项）");
+  assert.equal(deletionNotice({ ...plan, changes: [] }), "确认从中心版本删除 2 项");
+});
+test("center-only deletions remain visible even if counts match across different baselines", () => {
+  const delta = { ...empty, removed: ["a", "b"] };
+  const plan = {
+    delta,
+    changes: [
+      { name: "Chrome", delta: empty },
+      { name: "Edge", delta: { ...empty, removed: ["b", "c"] } },
+    ],
+  };
+  assert.equal(deletionNotice(plan), "确认删除（中心版本 2 项、Edge 2 项）");
+  plan.changes[1].delta.removed = ["b", "a"];
+  assert.equal(deletionNotice(plan), "确认从 Edge 删除 2 项");
+  plan.changes[1].delta.removed = ["a"];
+  assert.equal(deletionNotice(plan), "确认删除（中心版本 2 项、Edge 1 项）");
+});
+
+function luminance(rgb) {
+  return rgb
+    .map((n) => n / 255)
+    .map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+    .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+}
+function ratio(fg, bg) {
+  const [a, b] = [luminance(fg), luminance(bg)].sort((a, b) => a - b);
+  return (b + 0.05) / (a + 0.05);
+}
+test("accent text, links, and keyboard focus stay visible on light and dark backgrounds", () => {
+  const channels = [0, 44, 86, 128, 172, 214, 255];
+  const rgb = (css) => css.match(/\d+/g).map(Number).slice(0, 3);
+  for (const dark of [true, false]) {
+    const surface = dark ? [41, 42, 46] : [232, 234, 240];
+    for (const r of channels)
+      for (const g of channels)
+        for (const b of channels) {
+          const palette = accentPalette((r << 16) | (g << 8) | b, dark);
+          const label = palette["--on-accent"] === "#141416" ? [20, 20, 22] : [255, 255, 255];
+          const alpha = dark ? 0.19 : 0.09;
+          const wash = [r, g, b].map((n, i) => n * alpha + surface[i] * (1 - alpha));
+          assert(ratio(rgb(palette["--accent"]), label) >= 4.5);
+          assert(ratio(rgb(palette["--link"]), wash) >= 4.5);
+          assert(ratio(rgb(palette["--focus"]), surface) >= 3);
+        }
+  }
+});

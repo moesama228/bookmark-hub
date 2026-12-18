@@ -1,9 +1,12 @@
 use super::{Runtime, lifecycle, macos};
 use hub::{Action, Indicator};
+use std::ffi::{c_char, c_void};
 use tauri::{
     AppHandle, Manager,
     image::Image,
-    menu::{IconMenuItem, Menu, MenuItem, NativeIcon, PredefinedMenuItem},
+    menu::{
+        ContextMenu, IconMenuItem, Menu, MenuItem, MenuItemKind, NativeIcon, PredefinedMenuItem,
+    },
     tray::TrayIconBuilder,
 };
 
@@ -85,7 +88,7 @@ fn icon(state: Option<&str>) -> tauri::Result<Image<'static>> {
 fn selection(app: &AppHandle, item: &str) {
     match item {
         "quit" => app.exit(0),
-        "open" => lifecycle::open(app, None),
+        "open" => lifecycle::open(app, Some("home")),
         "scan" | "pause" => {
             let command = if item == "scan" {
                 QuickAction::Scan
@@ -99,7 +102,7 @@ fn selection(app: &AppHandle, item: &str) {
                 lifecycle::open(app, Some("menu-error"));
             }
         }
-        "home" | "activity" | "history" | "settings" => lifecycle::open(app, Some(item)),
+        "activity" | "history" | "settings" => lifecycle::open(app, Some(item)),
         browser if BROWSERS.contains(&browser) => lifecycle::open(app, Some(browser)),
         _ => {}
     }
@@ -125,28 +128,84 @@ fn notification(previous: &Indicator, next: &Indicator) -> Option<usize> {
     }
 }
 
+unsafe extern "C" {
+    fn bh_menu_symbol(menu: *mut c_void, index: usize, name: *const c_char);
+    fn bh_menu_columns(menu: *mut c_void);
+}
+
+// Use the same NSMenu as the tray. The pointer is valid while Tauri owns
+// the menu. Keep this Tauri/muda bridge confined to the AppKit thread.
+fn native_menu(menu: &impl ContextMenu) -> *mut c_void {
+    menu.inner_context().ns_menu()
+}
+
+// Run one complete update on the main thread. Setting a label clears its
+// attributed title, so apply the shared tab stop after all three labels.
+fn refresh_menu(
+    menu: &Menu<tauri::Wry>,
+    state: Option<&Indicator>,
+    initial: bool,
+) -> tauri::Result<()> {
+    let raw = native_menu(menu);
+    for (index, item) in menu.items()?.iter().enumerate() {
+        let id: &str = item.id().as_ref();
+        let symbol = match item {
+            MenuItemKind::Icon(row) if BROWSERS.contains(&id) => {
+                if let Some(s) = state {
+                    let status = s.clients.iter().find(|c| c.name == id).map(|c| c.status);
+                    let (label, icon) = status_item(status);
+                    row.set_text(format!("{id}\t{label}"))?;
+                    row.set_native_icon(Some(icon))?;
+                }
+                continue;
+            }
+            MenuItemKind::MenuItem(button) if id == "pause" => {
+                let paused = state.is_some_and(|s| s.paused);
+                button.set_text(if paused {
+                    "恢复同步"
+                } else {
+                    "暂停同步"
+                })?;
+                button.set_enabled(state.is_some_and(|s| s.paired > 0 || paused))?;
+                if paused { c"play" } else { c"pause" }
+            }
+            MenuItemKind::MenuItem(button) if id == "scan" => {
+                button.set_enabled(state.is_some_and(|s| !s.paused && s.connected > 0))?;
+                if !initial {
+                    continue;
+                }
+                c"arrow.clockwise"
+            }
+            _ if !initial => continue,
+            _ => match id {
+                "open" => c"bookmark",
+                "activity" => c"list.bullet",
+                "history" => c"clock.arrow.circlepath",
+                "settings" => c"gearshape",
+                "quit" => c"power",
+                "unavailable" => c"exclamationmark.triangle",
+                _ => continue,
+            },
+        };
+        // SAFETY: item order is fixed, the symbol names are static C strings.
+        unsafe { bh_menu_symbol(raw, index, symbol.as_ptr()) };
+    }
+    // SAFETY: the adapter uses this live NSMenu synchronously, never retains it.
+    unsafe { bh_menu_columns(raw) };
+    Ok(())
+}
+
 pub fn install(app: &AppHandle) -> tauri::Result<()> {
     let runtime = app.state::<Runtime>();
-    let running = runtime.0.is_ok();
+    let mut stream = runtime.0.as_ref().ok().and_then(|hub| hub.indicator().ok());
+    let baseline = stream.as_mut().map(|s| s.borrow_and_update().clone());
+    let running = baseline.is_some();
     if let Ok(hub) = &runtime.0 {
         install_actions(app, hub);
     }
-    let shortcut = |id: &str, title: &str, enabled: bool, icon: NativeIcon| {
-        IconMenuItem::with_id_and_native_icon(app, id, title, enabled, Some(icon), None::<&str>)
+    let command = |id: &str, title: &str, enabled: bool| {
+        MenuItem::with_id(app, id, title, enabled, None::<&str>)
     };
-    let headline = MenuItem::with_id(app, "home", "同步服务不可用", true, None::<&str>)?;
-    let pause = MenuItem::with_id(app, "pause", "暂停同步", false, None::<&str>)?;
-    let open = shortcut("open", "打开 Bookmark Hub", true, NativeIcon::Bookmarks)?;
-    let check = shortcut("scan", "立即核对", false, NativeIcon::Refresh)?;
-    let activity = shortcut("activity", "操作日志", running, NativeIcon::ListView)?;
-    let history = shortcut(
-        "history",
-        "备份与恢复",
-        running,
-        NativeIcon::MultipleDocuments,
-    )?;
-    let settings = shortcut("settings", "设置…", true, NativeIcon::PreferencesGeneral)?;
-    let quit = MenuItem::with_id(app, "quit", "退出 Bookmark Hub", true, None::<&str>)?;
     let rows = BROWSERS
         .into_iter()
         .map(|name| {
@@ -164,73 +223,67 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
     let menu = Menu::with_items(
         app,
         &[
-            &headline,
-            &open,
+            &command("open", "打开 Bookmark Hub", true)?,
             &separator()?,
             &rows[0],
             &rows[1],
             &rows[2],
             &separator()?,
-            &check,
-            &pause,
+            &command("scan", "立即核对", false)?,
+            &command("pause", "暂停同步", false)?,
             &separator()?,
-            &activity,
-            &history,
-            &settings,
+            &command("activity", "操作日志", running)?,
+            &command("history", "备份与恢复", running)?,
+            &command("settings", "设置…", true)?,
             &separator()?,
-            &quit,
+            &command("quit", "退出 Bookmark Hub", true)?,
         ],
     )?;
+    if !running {
+        menu.prepend(&command("unavailable", "同步服务不可用", false)?)?;
+    }
+    refresh_menu(&menu, baseline.as_ref(), true)?;
+    let (summary, badge) = baseline
+        .as_ref()
+        .map(menu_status)
+        .unwrap_or_else(|| ("同步服务不可用".into(), Some("!")));
     let tray = TrayIconBuilder::with_id("bookmark-hub")
-        .icon_templated(icon(if running { None } else { Some("!") })?)
-        .tooltip("Bookmark Hub")
+        .icon_templated(icon(badge)?)
+        .tooltip(format!("Bookmark Hub · {summary}"))
         .menu(&menu)
         .show_menu_on_left_click(true)
         .show_menu_on_right_click(true)
         .on_menu_event(|app, e| selection(app, e.id().as_ref()))
         .build(app)?;
-    if let Ok(hub) = &runtime.0
-        && let Ok(mut stream) = hub.indicator()
-    {
-        let baseline = stream.borrow().clone();
+    if let (Some(mut stream), Some(mut last)) = (stream, baseline) {
         // A readback error is deliberately transient and will not be
         // restored from SQLite. Clear its stale banner on a clean launch.
         // Leave a persisted unresolved incident in Notification Center.
-        if baseline.clients.iter().all(|c| c.incident.is_none()) {
+        if last.clients.iter().all(|c| c.incident.is_none()) {
             macos::alert(0);
         }
         tauri::async_runtime::spawn(async move {
-            let mut last: Option<Indicator> = None;
-            loop {
+            while stream.changed().await.is_ok() {
                 let s = stream.borrow_and_update().clone();
                 let (text, badge) = menu_status(&s);
-                let _ = headline.set_text(&text);
-                let _ = pause.set_text(if s.paused {
-                    "恢复同步"
-                } else {
-                    "暂停同步"
-                });
-                let _ = pause.set_enabled(s.paired > 0 || s.paused);
-                let _ = check.set_enabled(!s.paused && s.connected > 0);
-                let _ = tray.set_tooltip(Some(format!("Bookmark Hub · {text}")));
-                if last.as_ref().is_none_or(|old| menu_status(old).1 != badge)
+                let (existing_text, existing_badge) = menu_status(&last);
+                if text != existing_text {
+                    let _ = tray.set_tooltip(Some(format!("Bookmark Hub · {text}")));
+                }
+                if existing_badge != badge
                     && let Ok(image) = icon(badge)
                 {
                     let _ = tray.set_icon_templated(Some(image));
                 }
-                for (name, row) in BROWSERS.iter().zip(&rows) {
-                    let status = s.clients.iter().find(|c| c.name == *name).map(|c| c.status);
-                    let (description, symbol) = status_item(status);
-                    let _ = row.set_text(format!("{name}　{description}"));
-                    let _ = row.set_native_icon(Some(symbol));
-                }
-                if let Some(count) = notification(last.as_ref().unwrap_or(&baseline), &s) {
+                let view = menu.clone();
+                let state = s.clone();
+                let _ = menu.app_handle().run_on_main_thread(move || {
+                    let _ = refresh_menu(&view, Some(&state), false);
+                });
+                if let Some(count) = notification(&last, &s) {
                     macos::alert(count);
                 }
-                last = Some(s);
-                if stream.changed().await.is_err() {
-                    break;
-                }
+                last = s;
             }
         });
     }

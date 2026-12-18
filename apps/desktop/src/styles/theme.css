@@ -1,0 +1,167 @@
+:root {
+  font:
+    14px/1.48 -apple-system,
+    BlinkMacSystemFont,
+    "PingFang SC",
+    system-ui,
+    sans-serif;
+  color-scheme: light dark;
+  font-synthesis: none;
+  --canvas: #fbfbfd;
+  --surface: #fff;
+  --panel: #f1f2f5;
+  --rail: #e8eaf0;
+  --rail-glow: #f3f6fc;
+  --ink: #1c1d21;
+  --secondary: #545862;
+  --muted: #646874;
+  --line: #e3e4e9;
+  --edge: #d3d5dc;
+  --hover: #1818320b;
+  --pressed: #18183216;
+  --accent: #0866da;
+  --on-accent: white;
+  --link: #075cbd;
+  --focus: #1075e8;
+  --wash: #0878ff12;
+  --green: #057454;
+  --green-bg: #ddf6ec;
+  --orange: #995000;
+  --warning: #fff3db;
+  --red: #bb292c;
+  --danger: #c32d32;
+  --control-face: linear-gradient(#fff, #f9f9fa);
+  --control-shadow: 0 1px 2px #15152815, inset 0 0 0 1px #19193221;
+  --selected-shadow: 0 1px 3px #1214231c, 0 0 0 0.5px #12142316;
+  --overlay: #0e132c3d;
+  --body: 14px;
+  --small: 13px;
+  --label: 15px;
+  --heading: 17px;
+  --title: 24px;
+  --control: 32px;
+  --radius: 14px;
+  --corner: 9px;
+  --pad: clamp(24px, 4vw, 44px);
+  --gap: 28px;
+  --ease: 140ms ease-out;
+  color: var(--ink);
+  background: var(--canvas);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --canvas: #1d1d20;
+    --surface: #292a2e;
+    --panel: #343539;
+    --rail: #24252b;
+    --rail-glow: #292c35;
+    --ink: #f6f6f9;
+    --secondary: #cbccd3;
+    --muted: #b1b3be;
+    --line: #3b3c42;
+    --edge: #56585f;
+    --hover: #efefff10;
+    --pressed: #efefff22;
+    --accent: #1563cd;
+    --link: #80bdff;
+    --focus: #75bbff;
+    --wash: #2b91ff30;
+    --green: #65e1b8;
+    --green-bg: #103e35;
+    --orange: #ffbd66;
+    --warning: #44321c;
+    --red: #ff908e;
+    --control-face: linear-gradient(#424348, #3a3b3f);
+    --control-shadow: 0 1px 3px #0002, inset 0 0 0 1px #ffffff18;
+    --selected-shadow: 0 1px 4px #0003, 0 0 0 1px #ffffff1c;
+    --overlay: #0006;
+  }
+}
+@media (prefers-contrast: more) {
+  :root {
+    --edge: var(--secondary);
+    --muted: var(--ink);
+    --line: var(--secondary);
+    --control-shadow: inset 0 0 0 1px var(--ink);
+  }
+}
+@media (max-width: 760px), (max-height: 570px) {
+  :root {
+    --pad: 20px;
+    --gap: 20px;
+    --title: 21px;
+    --heading: 16px;
+  }
+}
+* {
+  box-sizing: border-box;
+}
+body,
+h1,
+h2,
+h3,
+h4,
+p,
+ul,
+ol,
+dl,
+dd,
+dialog {
+  margin: 0;
+}
+body {
+  min-width: 0;
+  overscroll-behavior: none;
+}
+h1,
+h2,
+h3,
+h4,
+b,
+strong {
+  font-weight: 600;
+}
+h1 {
+  font-size: var(--title);
+  letter-spacing: -0.025em;
+  line-height: 1.3;
+}
+h2 {
+  font-size: var(--heading);
+  line-height: 1.35;
+}
+h3 {
+  font-size: var(--label);
+}
+small {
+  font-size: var(--small);
+}
+svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.8;
+  flex: none;
+}
+p {
+  color: var(--secondary);
+  overflow-wrap: anywhere;
+}
+::selection {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --ease: 0s;
+    --motion: 0s;
+  }
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  white-space: nowrap;
+  clip-path: inset(50%);
+}
