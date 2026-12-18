@@ -195,11 +195,25 @@ export async function testEnv() {
     const page = await ctx.newPage();
     page.setDefaultTimeout(6000);
     page.on("pageerror", (err) => console.error(name, err.message));
-    await page.goto("chrome://version/");
-    const profile = await page.locator("#profile_path").innerText();
-    assert(profile.startsWith(dir + "/"), "Profile isolation failed");
-    const version = await page.locator("#version").innerText();
-    console.log(name, version.trim(), binary === chrome ? "Chrome for Testing" : "");
+    // The onInstalled tab may open while Chrome is still filling in
+    // chrome://version. Wait for both values on that browser-owned page.
+    // Keep the normal action timeout for all other extension interactions.
+    await page.goto("chrome://version/", { timeout: 20_000 });
+    const info = await page.waitForFunction(
+      (pages) => {
+        const profile = document.querySelector("#profile_path")?.textContent?.trim();
+        const version = document.querySelector("#version")?.textContent?.trim();
+        return pages.includes(location.href) && profile && version && { profile, version };
+      },
+      binary === chrome
+        ? ["chrome://version/"]
+        : ["chrome://version/", name === "Edge" ? "edge://version/" : "ego://version/"],
+      { timeout: 20_000, polling: 100 },
+    );
+    const { profile, version } = await info.jsonValue();
+    await info.dispose();
+    assert(profile.startsWith(dir + "/") && path.dirname(profile) === dir, "Profile isolation failed");
+    console.log(name, version.replace(/\s+/g, " "), binary === chrome ? "Chrome for Testing" : "");
     await page.goto(extUrl);
     await page.waitForFunction(() => chrome.runtime?.id !== undefined);
     assert.equal(await page.evaluate(() => chrome.runtime.id), identity.id);
