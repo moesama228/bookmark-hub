@@ -37,4 +37,5 @@
 - 门禁：`npm test && npm run check:rust`
 - 重测：`npm run test:e2e`、`npm run test:native`、`npm run test:soak`
 - 验收：`npm run bundle && npm run test:release`，同版打包会更新本地发布文件，先留存需要对比的旧包。
+- 发布或升级后，清理旧版、构建和验包副本的应用注册与搜索索引，确认搜索结果只指向已安装的正式应用。保留固定目录连接器、升级备份和已校验的安装包。
 - 高风险：`crates/sync-engine/src/`、`crates/hub/src/`、`apps/extension/bookmarks.ts`、`apps/extension/entrypoints/background.ts`、`packages/protocol/`、`apps/desktop/src-tauri/src/`、`scripts/bundle.sh`
