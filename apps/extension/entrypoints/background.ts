@@ -1,0 +1,468 @@
+/// <reference lib="webworker" />
+import { defineBackground } from "wxt/utils/define-background";
+import { execute, Interrupted, read, RootChanged, type Journal } from "../bookmarks";
+import type { BrowserName, Client, Root, Plan } from "../../../packages/protocol";
+import { protocol } from "../../../packages/protocol";
+
+type Pair = { id: string; name: BrowserName; token: string; root: Root };
+type Incoming = {
+  type: string;
+  client?: Client;
+  plan?: Plan;
+  planId?: string;
+  ackId?: string;
+  paused?: boolean;
+  revision?: number;
+  message?: string;
+  restored?: boolean;
+};
+const address = "127.0.0.1:" + __HUB_PORT__;
+
+export default defineBackground(() => {
+  // An open extension page can otherwise keep the previous worker in
+  // control. A waiting worker must never tell Hub it is already listening.
+  const worker = globalThis as unknown as ServiceWorkerGlobalScope;
+  let active = worker.serviceWorker
+    ? worker.serviceWorker.state === "activated"
+    : worker.registration.active?.scriptURL === worker.location.href;
+  worker.addEventListener("install", (event) => event.waitUntil(worker.skipWaiting()));
+  worker.addEventListener("activate", (event) => {
+    event.waitUntil(
+      worker.clients.claim().then(() => {
+        active = true;
+        return connect();
+      }),
+    );
+  });
+  let ws: WebSocket | undefined;
+  let pairing: Pair | undefined;
+  let revokedId: string | undefined;
+  let reconnect: ReturnType<typeof setTimeout> | undefined;
+  let delay = 1000;
+  let connected = false;
+  let pending = false;
+  let dirty = false;
+  let importing = false;
+  let paused = false;
+  let blocked = false;
+  // A storage read started by a previous worker connection can finish after
+  // the user has cleared or replaced its credentials.
+  let generation = 0;
+  let connecting: number | undefined;
+  let editingCredentials = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let lastReply = Date.now();
+  let previous: string[] = [];
+  let queue = Promise.resolve();
+
+  const send = (socket: WebSocket, data: unknown) => {
+    if (socket === ws && connected && socket.readyState === WebSocket.OPEN)
+      socket.send(JSON.stringify(data));
+  };
+  let lastBadge = "";
+  let lastInfo = "";
+  const badge = (text: string, color = "#2563eb") => {
+    if (text + color === lastBadge) return;
+    lastBadge = text + color;
+    void chrome.action.setBadgeBackgroundColor({ color });
+    void chrome.action.setBadgeText({ text });
+  };
+  const publish = async (info: object) => {
+    // A heartbeat keeps MV3 alive, but an identical pong needs no disk write.
+    const key = JSON.stringify(info);
+    if (key === lastInfo) return;
+    try {
+      await chrome.storage.local.set({ info });
+      lastInfo = key;
+    } catch {
+      // A popup display cache is not a bookmark write. Reporting a failure
+      // here would make the server reply with another uncacheable state.
+      badge("!", "#b45309");
+    }
+  };
+  const notifyFailure = async (socket: WebSocket, error: unknown) => {
+    if (socket !== ws || !connected) return;
+    pending = false;
+    const journal = (await chrome.storage.local.get("journal").catch(() => ({ journal: undefined })))
+      .journal as Journal | undefined;
+    if (socket !== ws || !connected) return;
+    const step = journal?.done || 0;
+    const checkpoint = journal
+      ? {
+          id: journal.plan.id,
+          bindings: {
+            ...journal.bindings,
+            ...(journal.created ? { [journal.created[0]]: journal.created[1] } : {}),
+          },
+        }
+      : undefined;
+    const kind =
+      error instanceof RootChanged ? "root" : error instanceof Interrupted ? "interrupted" : "write";
+    badge("!", "#b45309");
+    const actual =
+      kind !== "root" && pairing && connected
+        ? await read(pairing.root, previous).catch(() => null)
+        : null;
+    send(socket, { type: "failure", kind, step, checkpoint, actual: actual?.tree });
+  };
+  const enqueue = (fn: () => Promise<void>) => {
+    const socket = ws;
+    if (!socket) return;
+    queue = queue.then(() => (socket === ws ? fn() : undefined)).catch((e) => notifyFailure(socket, e));
+  };
+
+  async function scan() {
+    const socket = ws;
+    if (!socket || !connected || !pairing || pending || importing) return;
+    pending = true;
+    dirty = false;
+    const owner = pairing;
+    const snapshot = await read(owner.root, previous);
+    if (socket !== ws || owner !== pairing || !connected) return;
+    // Remember moved-out IDs until confirmed. Do not transmit any information
+    // about bookmarks outside the selected scope beyond their prior IDs.
+    const next = snapshot.tree.map((n) => n.id).concat(snapshot.outside);
+    if (previous.length !== next.length || next.some((id, i) => id !== previous[i])) {
+      await chrome.storage.local.set({ previous: next });
+      if (socket !== ws || owner !== pairing || !connected) return;
+      previous = next;
+    }
+    send(socket, { type: "snapshot", ...snapshot });
+  }
+  function schedule(wait = 300) {
+    dirty = true;
+    clearTimeout(timer);
+    if (!ws) void connect();
+    timer = setTimeout(() => {
+      if (dirty) enqueue(scan);
+    }, wait);
+  }
+
+  async function apply(plan: Plan, socket: WebSocket) {
+    const paired = pairing;
+    if (!paired || !connected || paused || blocked) return;
+    pending = true;
+    const valid = () => connected && ws === socket && pairing === paired && !paused && !blocked;
+    const answer = await execute(paired.root, plan, valid, (j) => {
+      send(socket, { type: "progress", id: plan.id, tree: j.current, bindings: j.bindings });
+    });
+    if (!answer || !valid()) {
+      pending = false;
+      return;
+    }
+    if (answer.type === "ack" && answer.tree) {
+      const ids = answer.tree.map((n) => n.id);
+      await chrome.storage.local.set({ previous: ids });
+      if (!valid()) {
+        if (socket === ws) pending = false;
+        return;
+      }
+      previous = ids;
+    }
+    send(socket, answer);
+  }
+
+  async function incoming(data: Incoming, socket: WebSocket) {
+    if (ws !== socket) return;
+    const { type, client } = data;
+    if (type === "revoked") {
+      // Only an authenticated connection can revoke its own credentials.
+      // The worker may get one last close event while storage is busy.
+      const owner = pairing;
+      if (!owner) return;
+      revokedId = owner.id;
+      connected = pending = dirty = false;
+      clearTimeout(timer);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (ws !== socket || pairing !== owner) return;
+        try {
+          await chrome.storage.local.remove(["pair", "journal", "previous"]);
+          break;
+        } catch {
+          if (attempt === 0) continue;
+          if (ws !== socket || pairing !== owner) return;
+          badge("!", "#b45309");
+          await publish({
+            revokedId,
+            error:
+              (data.restored ? "书签已还原，" : "") +
+              "桌面端已解除配对。本地清理失败，请在「管理配对」中选择「清除本地配对」。",
+          });
+          socket.close();
+          return;
+        }
+      }
+      if (ws !== socket || pairing !== owner) return;
+      pairing = undefined;
+      previous = [];
+      badge("");
+      await publish(
+        data.restored ? { restored: true } : { error: "已解除配对，如需重新连接请获取新配对码。" },
+      );
+      socket.close();
+      return;
+    }
+    if (type === "error") {
+      pending = false;
+      badge("!", "#b45309");
+      await publish({ error: data.message });
+      return;
+    }
+    if (type === "plan" && data.plan) {
+      if (paused || blocked) {
+        pending = false;
+        return;
+      }
+      await apply(data.plan, socket);
+      return;
+    }
+    if (!client) return;
+    const attention = client.issue || client.verifyFailed;
+    badge(attention ? "!" : client.status === "pending" ? "1" : "", attention ? "#b45309" : "#2563eb");
+    await publish({ client });
+    if (ws !== socket) return;
+    if (type === "pong" || type === "progress") return;
+    if (type === "ready") {
+      connected = true;
+      delay = 1000;
+      pending = false;
+    }
+    if (type === "rescan") pending = false;
+    if (type === "scan" || type === "ready" || type === "rescan") {
+      if (type === "scan" && pending) {
+        dirty = true;
+        return;
+      }
+      const saved = (await chrome.storage.local.get("journal")).journal as Journal | undefined;
+      if (saved && saved.plan.id === data.planId && !blocked && !paused) {
+        await apply(saved.plan, socket);
+        return;
+      }
+      if (saved && saved.plan.id !== data.planId) await chrome.storage.local.remove("journal");
+      if (!blocked || client.issue?.kind !== "root") await scan();
+      return;
+    }
+    if (type === "acked") {
+      // Releases before 0.4 omit ackId, but only a completed plan has
+      // no current planId. Never discard a newer interrupted write.
+      const saved = (await chrome.storage.local.get("journal")).journal as Journal | undefined;
+      if (data.planId || (saved && data.ackId && saved.plan.id !== data.ackId)) return;
+      if (saved) await chrome.storage.local.remove("journal");
+      dirty = true;
+    }
+    pending = false;
+    if (client.status === "synced" && !dirty && previous.length !== client.bookmarks + client.folders) {
+      previous = (await read(client.root)).tree.map((n) => n.id);
+      await chrome.storage.local.set({ previous });
+    }
+    if (dirty) schedule(40);
+  }
+
+  function backoff() {
+    clearTimeout(reconnect);
+    reconnect = setTimeout(() => void connect(), delay);
+    delay = Math.min(30_000, delay * 2);
+  }
+  async function connect() {
+    if (!active || editingCredentials || connecting === generation || ws) return;
+    const epoch = generation;
+    connecting = epoch;
+    try {
+      clearTimeout(reconnect);
+      // Let the previous connection finish all in-flight journal/ID writes
+      // before reading credentials or scanning for the new session.
+      await queue;
+      if (epoch !== generation || ws) return;
+      const stored = await chrome.storage.local.get(["pair", "previous", "info"]);
+      if (epoch !== generation || ws) return;
+      pairing = stored.pair as Pair | undefined;
+      previous = (stored.previous as string[]) || [];
+      if (!pairing) return;
+      const owner = pairing.id;
+      const info = stored.info as { revokedId?: string } | undefined;
+      if (owner === revokedId || owner === info?.revokedId) {
+        badge("!", "#b45309");
+        return;
+      }
+      let accepted = false,
+        rejected = false,
+        revoking = false;
+      const socket = new WebSocket("ws://" + address + "/v1/sync");
+      ws = socket;
+      lastReply = Date.now();
+      const heartbeat = setInterval(() => {
+        if (Date.now() - lastReply > 50_000) socket.close();
+        else if (connected) send(socket, { type: "ping" });
+      }, 20_000);
+      socket.onopen = () => {
+        if (socket !== ws || epoch !== generation || pairing?.id !== owner) return;
+        socket.send(
+          JSON.stringify({
+            ...pairing,
+            protocol,
+            connectorVersion: chrome.runtime.getManifest().version,
+          }),
+        );
+      };
+      socket.onmessage = (event) => {
+        if (socket !== ws) return;
+        lastReply = Date.now();
+        const data = JSON.parse(event.data) as Incoming;
+        // A mismatched database or an older empty Hub can reject a hello.
+        // Do not treat an unauthenticated refusal as a request to erase the
+        // pairing, even if that older server sent "revoked" instead of "error".
+        if (!accepted) {
+          if (data.type !== "ready" || data.client?.id !== owner) {
+            rejected = true;
+            socket.close();
+            return;
+          }
+          accepted = true;
+        }
+        if (data.paused !== undefined) paused = data.paused;
+        if (data.client) blocked = !!data.client.issue;
+        if (data.type === "revoked") {
+          connected = false;
+          revoking = true;
+        }
+        enqueue(() => incoming(data, socket));
+      };
+      socket.onclose = () => {
+        clearInterval(heartbeat);
+        if (ws !== socket) return;
+        connected = false;
+        pending = false;
+        // The server can close immediately after a real removal. Finish the
+        // serialized cleanup before discarding this socket.
+        if (revoking) {
+          void queue.finally(() => {
+            if (ws === socket) ws = undefined;
+          });
+          return;
+        }
+        ws = undefined;
+        if (pairing) {
+          if (rejected) {
+            badge("!", "#b45309");
+            void publish({
+              error:
+                "桌面应用未确认此配对。原凭据已保留，请核对应用和目录。如已在桌面端解除配对，可在下方清除本地配对。",
+            });
+          } else {
+            badge("…", "#64748b");
+            void publish({ error: "正在等待桌面应用，连接恢复后将自动核对。" });
+          }
+          backoff();
+        }
+      };
+    } catch {
+      // Storage may not yet be available when the worker wakes. Retain
+      // credentials and the journal, and use the normal bounded retry path.
+      if (epoch === generation && !ws) {
+        badge("!", "#b45309");
+        backoff();
+      }
+    } finally {
+      if (connecting === epoch) connecting = undefined;
+    }
+  }
+
+  async function pair(request: { name: BrowserName; root: Root; code: string }) {
+    if (pairing || (await chrome.storage.local.get("pair")).pair)
+      throw new Error("已配对，请先解除原连接。");
+    const { root } = await read(request.root);
+    const res = await fetch("http://" + address + "/v1/pair", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...request, root, protocol }),
+      signal: AbortSignal.timeout(5000),
+    }).catch(() => {
+      throw new Error("无法连接 Bookmark Hub，请打开桌面应用后重试。");
+    });
+    if (res.status === 403) throw new Error("扩展身份验证失败，请加载应用附带的连接器。");
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "配对失败，请重试。");
+    const auth: Pair = { id: data.id, token: data.token, name: request.name, root };
+    await chrome.storage.local.remove(["journal", "previous"]);
+    lastInfo = "";
+    await chrome.storage.local.set({ pair: auth, info: { waiting: true } });
+  }
+  async function credentials(message: { type: string; name: BrowserName; root: Root; code: string }) {
+    if (editingCredentials) throw new Error("配对信息正在更新，请稍后重试。");
+    if (message.type === "pair" && (pairing || ws)) throw new Error("已配对，请先解除原连接。");
+    editingCredentials = true;
+    generation++;
+    clearTimeout(reconnect);
+    clearTimeout(timer);
+    try {
+      if (message.type === "pair") {
+        await pair(message);
+      } else {
+        const current = ws;
+        pairing = undefined;
+        connected = false;
+        pending = false;
+        dirty = false;
+        ws = undefined;
+        current?.close();
+        // Let already-started local writes settle before clearing storage.
+        await queue;
+        lastInfo = "";
+        previous = [];
+        await chrome.storage.local.clear();
+        revokedId = undefined;
+        badge("");
+      }
+    } finally {
+      editingCredentials = false;
+      if (message.type === "pair") void connect();
+    }
+  }
+  chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+    if (sender.id !== chrome.runtime.id) return;
+    const process = async () => {
+      if (msg.type === "pair" || msg.type === "forget") await credentials(msg);
+      if (msg.type === "scan") {
+        if (!ws) await connect();
+        schedule(0);
+      }
+    };
+    process().then(
+      () => reply({ ok: true }),
+      (e) => reply({ error: e.message || "请检查所选书签目录" }),
+    );
+    return true;
+  });
+  const modified = () => schedule();
+  chrome.bookmarks.onCreated.addListener(modified);
+  chrome.bookmarks.onChanged.addListener(modified);
+  chrome.bookmarks.onMoved.addListener(modified);
+  chrome.bookmarks.onRemoved.addListener(modified);
+  chrome.bookmarks.onChildrenReordered.addListener(modified);
+  chrome.bookmarks.onImportBegan.addListener(() => {
+    importing = true;
+  });
+  chrome.bookmarks.onImportEnded.addListener(() => {
+    importing = false;
+    schedule();
+  });
+  chrome.runtime.onInstalled.addListener(({ reason }) => {
+    if (reason !== "install") return;
+    // Updates and worker restarts must never open a tab. No tabs permission
+    // is required to open our own extension page.
+    void chrome.storage.local
+      .get("pair")
+      .then(({ pair }) => {
+        if (!pair) return chrome.tabs.create({ url: chrome.runtime.getURL("popup.html?setup=1") });
+      })
+      .catch(() => {
+        /* Pairing is also available via the extension icon. */
+      });
+  });
+  chrome.runtime.onStartup.addListener(() => void connect());
+  chrome.alarms.onAlarm.addListener((a) => {
+    if (a.name === "check") schedule(0);
+  });
+  void chrome.alarms.create("check", { periodInMinutes: 5 });
+  void connect();
+});

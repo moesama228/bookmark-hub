@@ -1,0 +1,12 @@
+{
+  "extends": "./.wxt/tsconfig.json",
+  "compilerOptions": {
+    "strict": true,
+    "types": ["chrome", "node"],
+    "noEmit": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    "target": "ES2022"
+  },
+  "include": [".wxt/**/*.d.ts", "**/*.ts", "../../packages/protocol/index.ts"]
+}

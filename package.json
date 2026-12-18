@@ -1,0 +1,41 @@
+{
+  "name": "bookmark-hub",
+  "version": "0.4.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "desktop:ui": "node scripts/browser-icons.mjs && vite build apps/desktop",
+    "extension": "wxt build apps/extension -b chrome",
+    "typecheck": "wxt prepare apps/extension && tsc -p apps/extension && tsc -p apps/desktop",
+    "build": "npm run typecheck && npm run desktop:ui && npm run extension",
+    "bundle": "bash scripts/bundle.sh",
+    "test": "npm run build && node --test tests/connector*.test.mjs && bash scripts/cargo.sh test --locked --workspace",
+    "test:native": "npm run build && node tests/native/run.mjs",
+    "test:soak": "bash scripts/prepare-test.sh && BOOKMARK_SOAK_ROUNDS=${BOOKMARK_SOAK_ROUNDS:-6} node tests/endurance.mjs",
+    "test:upgrade": "bash scripts/prepare-test.sh && node tests/upgrade.mjs",
+    "test:release": "node tests/release.mjs",
+    "test:e2e": "bash scripts/prepare-test.sh && node tests/browser-restore.mjs && SIMULATE_V1=1 node tests/browser-restore.mjs && node tests/smoke.mjs && node tests/resilience.mjs && node tests/endurance.mjs && node tests/readback.mjs && node tests/desktop.mjs && node tests/ui.mjs && node tests/activity.mjs && node tests/incident.mjs && node tests/performance.mjs",
+    "check:rust": "bash scripts/cargo.sh fmt --all -- --check && bash scripts/cargo.sh clippy --workspace --all-targets --all-features --locked -- -D warnings"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.8.0",
+    "lucide-react": "^0.562.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.10.2",
+    "@playwright/test": "^1.59.1",
+    "@tauri-apps/cli": "^2.8.0",
+    "@types/chrome": "^0.1.32",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^5.1.0",
+    "prettier": "^3.7.0",
+    "sharp": "^0.34.5",
+    "typescript": "~5.9.3",
+    "vite": "^7.2.6",
+    "wxt": "^0.20.10"
+  }
+}

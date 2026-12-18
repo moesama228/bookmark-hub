@@ -1,0 +1,58 @@
+# Private notes, development tools and release archives
+/docs/
+/.local/
+/release/
+/backups/
+
+# Rust and Tauri
+/target/
+**/gen/schemas/
+*.app/
+*.dSYM/
+
+# Node, Vite and WXT (including versioned and isolated builds)
+node_modules/
+dist/
+dist-test/
+*.tsbuildinfo
+/apps/desktop/public/browsers/
+.wxt/
+.output/
+.output-*/
+
+# Test profiles, reports and logs
+test-results/
+playwright-report/
+blob-report/
+playwright/.auth/
+coverage/
+*.log
+
+# Chromium bookmark exports, ordering and local pairing data
+Bookmarks
+Bookmarks.bak
+EncryptedBookmarks*
+BookmarkMergedSurfaceOrdering*
+Local Extension Settings/
+bookmarks_*.html
+
+# Local data, SQLite backups and credentials
+*.sqlite*
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+*.db.bak
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p8
+*.p12
+*.pfx
+*.provisionprofile
+
+# macOS
+.DS_Store
+._*

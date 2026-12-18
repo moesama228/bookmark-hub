@@ -1,0 +1,136 @@
+import { scopes, type Scope } from "../../bookmarks";
+import { statusText, type Client, type Root } from "../../../../packages/protocol";
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const form = $<HTMLFormElement>("pair"),
+  scope = $<HTMLSelectElement>("scope"),
+  name = $<HTMLSelectElement>("name");
+const input = $<HTMLInputElement>("code");
+const problem = (message: string) => {
+  const el = $(form.hidden ? "connected-error" : "error");
+  el.hidden = !message;
+  el.textContent = message;
+};
+if (new URLSearchParams(location.search).get("setup") === "1") {
+  document.documentElement.classList.add("setup");
+  $("setup-note").hidden = false;
+}
+let choices: Scope[] = [];
+const updateScope = () => {
+  const selected = choices[scope.selectedIndex];
+  $("scope-info").textContent =
+    (selected?.folderType
+      ? "同步整个栏内的内容，不复制栏本身。"
+      : "只同步文件夹内的内容，不复制文件夹本身。") +
+    (selected?.syncing === true
+      ? "此目录会通过浏览器账号同步，其他端的书签也可能上传。"
+      : selected?.syncing === false
+        ? "此目录保存在本机。目标浏览器可能启用账号同步。"
+        : "请核对该目录的账号同步设置。");
+};
+scope.addEventListener("change", updateScope);
+async function render() {
+  const { pair, info } = (await chrome.storage.local.get(["pair", "info"])) as {
+    pair?: { name: string; root: Root };
+    info?: { client?: Client; error?: string; restored?: boolean; revokedId?: string };
+  };
+  $("connected").hidden = !pair;
+  form.hidden = !!pair;
+  if (!pair) {
+    if (!choices.length) {
+      name.value = /Edg\//.test(navigator.userAgent) ? "Edge" : "Chrome";
+      choices = await scopes();
+      for (const c of choices) {
+        const tag = c.syncing === true ? " · 账号" : c.syncing === false ? " · 本机" : "";
+        scope.add(new Option(c.path + tag, c.id));
+      }
+      const main = choices.find((c) => c.folderType === "bookmarks-bar");
+      if (main) scope.value = main.id;
+      updateScope();
+    }
+    if (info?.error) problem(info.error);
+    else if (info?.restored) {
+      $("scope-info").textContent = "单端还原成功，已解除配对。";
+    }
+    if (!choices.length) problem("没有可同步的文件夹，请先在浏览器中新建书签目录。");
+    return;
+  }
+  const c = info?.client;
+  $("check").hidden = !!info?.revokedId;
+  $("status").textContent = info?.revokedId
+    ? "已解除配对"
+    : c
+      ? c.verifyFailed
+        ? "核对失败"
+        : statusText[c.status]
+      : info?.error
+        ? "等待连接"
+        : "正在连接";
+  $("browser").textContent = pair.name;
+  $("root").textContent =
+    c?.root.path || pair.root.path || c?.root.title || pair.root.title || "未命名文件夹";
+  $("checked").textContent = c?.checked ? new Date(c.checked).toLocaleString("zh-CN") : "尚未确认";
+  $("message").textContent =
+    info?.error ||
+    c?.issue?.message ||
+    (c?.verifyFailed && "上次回读未通过校验，请重新核对。") ||
+    (c?.status === "pending"
+      ? "已配对。请回到桌面应用预览合并。"
+      : c?.status === "paused"
+        ? "在桌面应用恢复同步后将自动核对。"
+        : c
+          ? c.bookmarks + " 个书签 · " + c.folders + " 个文件夹"
+          : "正在读取所选目录…");
+}
+async function request(message: unknown) {
+  problem("");
+  try {
+    const result = await chrome.runtime.sendMessage(message);
+    if (result?.error) {
+      problem(result.error);
+      return false;
+    }
+    return true;
+  } catch {
+    problem("连接器未响应，请重新打开扩展。");
+    return false;
+  }
+}
+form.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const code = input.value.replace(/\s/g, "");
+  if (!/^\d{6}$/.test(code)) {
+    problem("请输入桌面应用中显示的 6 位配对码。");
+    input.focus();
+    return;
+  }
+  const button = form.querySelector("button")!;
+  button.disabled = true;
+  button.textContent = "正在配对…";
+  if (await request({ type: "pair", name: name.value, root: choices[scope.selectedIndex], code })) {
+    input.value = "";
+    await render();
+  }
+  button.disabled = false;
+  button.textContent = "连接到 Bookmark Hub";
+});
+$("check").onclick = async () => {
+  const btn = $<HTMLButtonElement>("check");
+  btn.disabled = true;
+  if (await request({ type: "scan" })) btn.textContent = "已请求核对";
+  setTimeout(() => {
+    btn.disabled = false;
+    btn.textContent = "立即核对";
+  }, 1200);
+};
+$("forget").onclick = async () => {
+  if (!confirm("清除当前浏览器的本地配对？桌面应用中的记录需要另行解除。")) return;
+  if (!(await request({ type: "forget" }))) return;
+  choices = [];
+  scope.replaceChildren();
+  await render();
+};
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && (changes.info || changes.pair)) void render();
+});
+render().catch(() => problem("无法读取书签。请检查扩展的书签权限。"));

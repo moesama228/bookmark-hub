@@ -1,0 +1,157 @@
+use crate::model::{Snapshot, Source, State};
+use anyhow::{Result, ensure};
+use rusqlite::{Connection, params};
+use serde_json::{Value, json};
+use std::path::Path;
+use sync_engine::{Tree, validate};
+
+use crate::activity;
+pub struct Store(pub(crate) Connection);
+
+impl Store {
+    pub fn open(path: &Path) -> Result<(Self, State)> {
+        let mut conn = Connection::open(path)?;
+        conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")?;
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        ensure!(version <= 4, "数据库版本过高，请更新应用");
+        // Take a consistent, independent pre-upgrade copy before adding metadata. Existing
+        // history IDs, contents, timestamps and pinned flags remain untouched.
+        if (1..4).contains(&version) && path != Path::new(":memory:") {
+            let dest = path.with_extension(format!("before-v4-{}.sqlite", uuid::Uuid::new_v4()));
+            conn.execute("VACUUM INTO ?1", [dest.to_string_lossy().to_string()])?;
+        }
+        let tx = conn.transaction()?;
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS history (
+            id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, revision INTEGER NOT NULL,
+            label TEXT NOT NULL, tree TEXT NOT NULL, delta TEXT NOT NULL, pinned INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS snapshot_source (
+            id INTEGER PRIMARY KEY REFERENCES history(id) ON DELETE CASCADE,
+            source TEXT NOT NULL
+        );")?;
+        tx.execute(
+            "INSERT OR IGNORE INTO state VALUES(1,?1)",
+            [serde_json::to_string(&State::default())?],
+        )?;
+        let data: String = tx.query_row("SELECT data FROM state WHERE id=1", [], |r| r.get(0))?;
+        let mut state: State = serde_json::from_str(&data)?;
+        if (1..4).contains(&version) && !state.clients.is_empty() {
+            state.paused = true;
+            tx.execute(
+                "UPDATE state SET data=? WHERE id=1",
+                [serde_json::to_string(&state)?],
+            )?;
+        }
+        validate(&state.tree)?;
+        if version < 2 {
+            let mut stmt = tx.prepare("SELECT id,label FROM history WHERE pinned=1")?;
+            let mut rows = stmt.query([])?;
+            while let Some(r) = rows.next()? {
+                let label: String = r.get(1)?;
+                let (name, kind) = label.split_once(" · ").unwrap_or(("未知浏览器", ""));
+                // v1 used the display name alone. Do not invent a pairing ID.
+                let src = Source {
+                    name: name.into(),
+                    client: None,
+                    root: None,
+                    original: kind == "首次合并前",
+                    cached: false,
+                };
+                tx.execute(
+                    "INSERT OR IGNORE INTO snapshot_source VALUES(?,?)",
+                    params![r.get::<_, i64>(0)?, serde_json::to_string(&src)?],
+                )?;
+            }
+        }
+        activity::initialize(&tx)?;
+        if version < 3 {
+            activity::import_history(&tx, &state)?;
+        } else if version == 3 {
+            activity::link_v3(&tx, &state)?;
+        }
+        if version < 4 {
+            tx.execute_batch("PRAGMA user_version=4;")?;
+        }
+        tx.commit()?;
+        Ok((Self(conn), state))
+    }
+
+    #[cfg(test)]
+    pub fn save(&mut self, state: &State, snapshots: &[Snapshot], now: u64) -> Result<()> {
+        self.save_logged(state, snapshots, now, &activity::Batch::default())
+    }
+    pub fn save_logged(
+        &mut self,
+        state: &State,
+        snapshots: &[Snapshot],
+        now: u64,
+        log: &activity::Batch,
+    ) -> Result<()> {
+        let tx = self.0.transaction()?;
+        tx.execute(
+            "UPDATE state SET data=?1 WHERE id=1",
+            [serde_json::to_string(state)?],
+        )?;
+        for s in snapshots {
+            tx.execute("INSERT INTO history(ts,revision,label,tree,delta,pinned) VALUES(?1,?2,?3,?4,?5,?6)",
+                params![now,s.revision,s.label,serde_json::to_string(&s.tree)?,serde_json::to_string(&s.delta)?,s.pinned])?;
+            if let Some(source) = &s.source {
+                let id = tx.last_insert_rowid();
+                tx.execute(
+                    "INSERT INTO snapshot_source VALUES(?,?)",
+                    params![id, serde_json::to_string(source)?],
+                )?;
+            }
+        }
+        if !snapshots.is_empty() {
+            tx.execute("DELETE FROM history WHERE pinned=0 AND id NOT IN
+                   (SELECT id FROM history WHERE pinned=0 ORDER BY id DESC LIMIT 20)
+                 AND id NOT IN (SELECT MIN(id) FROM history WHERE ts>=? AND pinned=0 GROUP BY ts/86400000)",
+                [now.saturating_sub(30*86400000)])?;
+            // Only new rolling safety copies are pruned. Never trim originals
+            // or any browser snapshot inherited from a v1 installation.
+            tx.execute_batch("DELETE FROM history WHERE id IN (
+               SELECT id FROM (SELECT id,row_number() OVER(PARTITION BY source->>'client' ORDER BY id DESC) AS rn
+               FROM snapshot_source WHERE source->>'original'=0 AND source->>'client' IS NOT NULL)
+               WHERE rn>20);")?;
+        }
+        activity::write(&tx, log, now)?;
+        tx.commit()?;
+        Ok(())
+    }
+    pub fn history(&self) -> Result<Value> {
+        let mut stmt = self.0.prepare(
+            "SELECT h.id,ts,revision,label,delta,pinned,source,json_array_length(tree),
+        (SELECT count(*) FROM json_each(h.tree) n WHERE (n.value->>'url') IS NULL)
+        FROM history h LEFT JOIN snapshot_source USING(id) ORDER BY h.id DESC",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut entries = vec![];
+        while let Some(r) = rows.next()? {
+            let delta: sync_engine::Delta = serde_json::from_str(&r.get::<_, String>(4)?)?;
+            let source = r
+                .get::<_, Option<String>>(6)?
+                .map(|s| serde_json::from_str::<Source>(&s))
+                .transpose()?;
+            entries.push(json!({"id":r.get::<_,u64>(0)?,"time":r.get::<_,u64>(1)?,
+                "revision":r.get::<_,u64>(2)?,"label":r.get::<_,String>(3)?,
+                "added":delta.added.len(),"removed":delta.removed.len(),
+                "edited":delta.changed.len()+delta.moved.len()+delta.reordered.len(),
+                "pinned":r.get::<_,bool>(5)?,"source":source,"count":r.get::<_,usize>(7)?,"folders":r.get::<_,usize>(8)?}));
+        }
+        Ok(Value::Array(entries))
+    }
+    pub fn load(&self, id: u64) -> Result<(Tree, Option<Source>)> {
+        let (data,pinned,source):(String,bool,Option<String>)=self.0.query_row(
+            "SELECT tree,pinned,source FROM history LEFT JOIN snapshot_source USING(id) WHERE history.id=?",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+        ensure!(pinned == source.is_some(), "无法确定备份来源，已停止恢复");
+        let tree: Tree = serde_json::from_str(&data)?;
+        validate(&tree)?;
+        Ok((tree, source.map(|s| serde_json::from_str(&s)).transpose()?))
+    }
+    #[cfg(test)]
+    pub fn snapshot(&self, id: u64) -> Result<Tree> {
+        Ok(self.load(id)?.0)
+    }
+}

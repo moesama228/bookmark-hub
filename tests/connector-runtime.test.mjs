@@ -1,0 +1,463 @@
+// Exercise the bundled MV3 worker with deterministic storage, sockets and
+// timers. No browser, operating system credential provider or network is used.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { runInNewContext } from "node:vm";
+import { readFile } from "node:fs/promises";
+import { setImmediate as drain } from "node:timers/promises";
+
+const bundle = new URL("../apps/extension/.output-v4/chrome-mv3/", import.meta.url);
+const manifest = JSON.parse(await readFile(new URL("manifest.json", bundle), "utf8"));
+assert.equal(manifest.background.service_worker, "background-" + manifest.version + ".js");
+const worker = await readFile(new URL(manifest.background.service_worker, bundle), "utf8");
+const root = { id: "1", title: "bar", syncing: false, folderType: "bookmarks-bar" };
+const pair = { id: "a", name: "Chrome", token: "synthetic-only", root };
+const client = { id: pair.id, name: pair.name, root, status: "synced", bookmarks: 0, folders: 0 };
+function mock(initial = {}, paused = false, storageHooks = {}) {
+  const storage = structuredClone(initial),
+    sockets = [],
+    timers = new Set(),
+    tabs = [],
+    writes = [],
+    badges = [];
+  const blocked = Promise.withResolvers();
+  function event() {
+    let call;
+    return {
+      addListener(f) {
+        call = f;
+      },
+      trigger(...args) {
+        return call(...args);
+      },
+    };
+  }
+  const runtime = {
+    id: "test",
+    getManifest: () => ({ version: manifest.version }),
+    onMessage: event(),
+    onInstalled: event(),
+    onStartup: event(),
+    getURL: (name) => "chrome-extension://test/" + name,
+  };
+  const local = {
+    async get(keys) {
+      if (storageHooks.get) await storageHooks.get(keys);
+      const snapshot = structuredClone(storage);
+      if (paused && Array.isArray(keys) && keys.includes("pair")) await blocked.promise;
+      return snapshot;
+    },
+    async set(data) {
+      if (storageHooks.set) await storageHooks.set(data);
+      writes.push(Object.keys(data));
+      Object.assign(storage, structuredClone(data));
+    },
+    async remove(keys) {
+      if (storageHooks.remove) await storageHooks.remove(keys);
+      for (const key of [keys].flat()) delete storage[key];
+    },
+    async clear() {
+      for (const k in storage) delete storage[k];
+    },
+  };
+  const chrome = {
+    runtime,
+    storage: { local },
+    bookmarks: {
+      async getTree() {
+        if (storageHooks.tree) return storageHooks.tree();
+        return [{ id: "0", children: [{ ...root, children: [] }] }];
+      },
+      ...Object.fromEntries(
+        [
+          "onCreated",
+          "onChanged",
+          "onMoved",
+          "onRemoved",
+          "onChildrenReordered",
+          "onImportBegan",
+          "onImportEnded",
+        ].map((k) => [k, event()]),
+      ),
+    },
+    alarms: { onAlarm: event(), create() {} },
+    tabs: {
+      create({ url }) {
+        tabs.push(url);
+      },
+    },
+    action: {
+      setBadgeBackgroundColor() {},
+      setBadgeText({ text }) {
+        badges.push(text);
+      },
+    },
+  };
+  class Socket {
+    static OPEN = 1;
+    readyState = 0;
+    sent = [];
+    constructor() {
+      sockets.push(this);
+    }
+    open() {
+      this.readyState = 1;
+      this.onopen?.();
+    }
+    message(data) {
+      this.onmessage?.({ data: JSON.stringify(data) });
+    }
+    send(json) {
+      this.sent.push(JSON.parse(json));
+    }
+    close() {
+      if (this.readyState === 3) return;
+      this.readyState = 3;
+      queueMicrotask(() => this.onclose?.());
+    }
+  }
+  const timeout = (fn, ms) => {
+    const ticket = { fn, ms };
+    timers.add(ticket);
+    return ticket;
+  };
+  const clear = (t) => timers.delete(t);
+  const lifetime = {};
+  const steps = [];
+  runInNewContext(worker, {
+    chrome,
+    addEventListener(name, listener) {
+      lifetime[name] = listener;
+    },
+    serviceWorker: { state: storageHooks.installing ? "installing" : "activated" },
+    async skipWaiting() {
+      steps.push("skipWaiting");
+    },
+    clients: {
+      async claim() {
+        steps.push("claim");
+      },
+    },
+    WebSocket: Socket,
+    setInterval: timeout,
+    setTimeout: timeout,
+    clearInterval: clear,
+    clearTimeout: clear,
+    console,
+  });
+  const message = (type) => new Promise((ok) => runtime.onMessage.trigger({ type }, { id: "test" }, ok));
+  return {
+    sockets,
+    storage,
+    unblock: blocked.resolve,
+    message,
+    tabs,
+    timers,
+    installed: runtime.onInstalled.trigger,
+    steps,
+    async lifecycle(name) {
+      let pending;
+      lifetime[name]({
+        waitUntil(task) {
+          pending = task;
+        },
+      });
+      await pending;
+    },
+    writes,
+    badges,
+  };
+}
+test("a replacement waits for activation and takes over pages before connecting", async () => {
+  const x = mock({ pair }, false, { installing: true });
+  await drain();
+  assert.equal(x.sockets.length, 0);
+  await x.lifecycle("install");
+  assert.deepEqual(x.steps, ["skipWaiting"]);
+  assert.equal(x.sockets.length, 0);
+  await x.lifecycle("activate");
+  assert.deepEqual(x.steps, ["skipWaiting", "claim"]);
+  assert.equal(x.sockets.length, 1);
+});
+test("only a fresh unpaired install opens a local setup page", async () => {
+  const x = mock();
+  x.installed({ reason: "install" });
+  x.installed({ reason: "update" });
+  x.installed({ reason: "chrome_update" });
+  const existing = mock({ pair });
+  existing.installed({ reason: "install" });
+  await drain();
+  assert.deepEqual(x.tabs, ["chrome-extension://test/popup.html?setup=1"]);
+  assert.deepEqual(existing.tabs, []);
+});
+test("a refusal before ready keeps tokens and interrupted journal, including a legacy revoke", async () => {
+  for (const frame of [
+    { type: "revoked" },
+    { type: "error" },
+    { type: "ready", client: { ...client, id: "b" } },
+  ]) {
+    const before = { pair, previous: ["something"], journal: { plan: { id: "old" }, done: 6 } };
+    const x = mock(before);
+    await drain();
+    const socket = x.sockets[0];
+    socket.open();
+    socket.message(frame);
+    await drain();
+    assert.equal(socket.readyState, 3);
+    for (const k of Object.keys(before)) assert.deepEqual(x.storage[k], before[k]);
+    assert.match(x.storage.info.error, /已保留/);
+    assert.equal(x.timers.size, 1, "one retry after a refusal");
+  }
+});
+test("late storage completion cannot reconnect after explicit forget", async () => {
+  const x = mock({ pair }, true);
+  assert((await x.message("forget")).ok);
+  x.unblock();
+  await drain();
+  assert.deepEqual(x.storage, {});
+  assert.equal(x.sockets.length, 0);
+  assert.equal(x.timers.size, 0);
+});
+test("forget cancels retries and a stale socket cannot send the new pairing", async () => {
+  const x = mock({ pair });
+  await drain();
+  const socket = x.sockets[0];
+  socket.close();
+  await drain();
+  assert.equal(x.timers.size, 1);
+  await x.message("forget");
+  assert.equal(x.timers.size, 0);
+  socket.open();
+  assert.deepEqual(socket.sent, []);
+});
+test("unchanged pongs do not churn storage or redraw badges; a real revoke is retained across close", async () => {
+  const x = mock({ pair, previous: [] });
+  await drain();
+  const s = x.sockets[0];
+  s.open();
+  assert.equal(s.sent[0].id, "a");
+  assert.equal(s.sent[0].connectorVersion, manifest.version);
+  s.message({ type: "ready", client });
+  await drain();
+  assert.equal(s.sent.at(-1).type, "snapshot");
+  s.message({ type: "state", client });
+  await drain();
+  const counts = [x.writes.length, x.badges.length];
+  for (let i = 0; i < 180; i++) s.message({ type: "pong", client });
+  await drain();
+  assert.deepEqual([x.writes.length, x.badges.length], counts);
+  s.message({ type: "pong", client: { ...client, status: "paused" } });
+  await drain();
+  assert.equal(x.storage.info.client.status, "paused");
+  s.message({ type: "revoked", restored: true });
+  s.close();
+  await drain();
+  assert.equal(x.storage.pair, undefined);
+  assert.equal(x.storage.info.restored, true);
+  assert.equal(x.timers.size, 0);
+});
+
+test("a confirmed revoke retries a failed cleanup once, even if the socket already closed", async () => {
+  for (const persistent of [false, true]) {
+    let attempts = 0;
+    const x = mock({ pair, previous: [] }, false, {
+      remove(keys) {
+        if (Array.isArray(keys) && keys.includes("pair") && (++attempts === 1 || persistent))
+          throw Error("storage unavailable");
+      },
+    });
+    await drain();
+    const s = x.sockets[0];
+    s.open();
+    s.message({ type: "ready", client });
+    await drain();
+    s.message({ type: "state", client });
+    await drain();
+    s.message({ type: "revoked", restored: true });
+    s.close();
+    await drain();
+    assert.equal(attempts, 2);
+    assert.equal(x.timers.size, 0);
+    if (!persistent) {
+      assert.deepEqual(x.storage, { info: { restored: true } });
+      continue;
+    }
+    assert.equal(x.badges.at(-1), "!");
+    assert.match(x.storage.info.error, /已还原.*清除本地配对/);
+    const restart = mock(x.storage);
+    await drain();
+    assert.equal(restart.sockets.length, 0, "do not retry stale credentials after restart");
+    assert((await restart.message("forget")).ok);
+    assert.deepEqual(restart.storage, {});
+  }
+});
+test("a failed readback remains visible across heartbeats until the next valid read", async () => {
+  const x = mock({ pair });
+  await drain();
+  const s = x.sockets[0];
+  s.open();
+  s.message({ type: "ready", client });
+  await drain();
+  s.message({ type: "error", message: "test" });
+  s.message({ type: "pong", client: { ...client, status: "reading", verifyFailed: true } });
+  await drain();
+  assert.equal(x.badges.at(-1), "!");
+  assert(x.storage.info.client.verifyFailed);
+  s.message({ type: "state", client });
+  await drain();
+  assert.equal(x.badges.at(-1), "");
+});
+test("a delayed acknowledgement cannot erase the next write journal", async () => {
+  const x = mock({ pair });
+  await drain();
+  const s = x.sockets[0];
+  s.open();
+  s.message({ type: "ready", client });
+  await drain();
+  const active = { plan: { id: "B" }, done: 7 };
+  x.storage.journal = active;
+  for (const frame of [{ ackId: "A" }, { planId: "B" }]) {
+    s.message({ type: "acked", client, ...frame });
+    await drain();
+    assert.deepEqual(x.storage.journal, active);
+  }
+  s.message({ type: "acked", client, ackId: "B" });
+  await drain();
+  assert.equal(x.storage.journal, undefined);
+  x.storage.journal = { plan: { id: "C" } };
+  s.message({ type: "acked", client });
+  await drain();
+  assert.equal(x.storage.journal, undefined, "v0.3.1 replies without either ID are still accepted");
+});
+
+test("an info cache write failure does not report failed bookmark writes back to Hub", async () => {
+  let budget = 0;
+  const x = mock({ pair }, false, {
+    set(data) {
+      if (data.info && ++budget <= 3) throw new Error("cache full");
+    },
+  });
+  await drain();
+  const s = x.sockets[0];
+  s.open();
+  for (const type of ["ready", "state", "pong", "pong"]) {
+    s.message({ type, client });
+    await drain();
+  }
+  assert.deepEqual(
+    s.sent.slice(1).map((o) => o.type),
+    ["snapshot"],
+  );
+  assert.equal(x.storage.info.client.status, "synced");
+  assert.equal(x.badges.at(-1), "");
+});
+test("a snapshot delayed in storage cannot be submitted on a replacement connection", async () => {
+  const gate = Promise.withResolvers(),
+    started = Promise.withResolvers();
+  let round = 0;
+  const x = mock({ pair }, false, {
+    tree() {
+      return [
+        {
+          id: "0",
+          children: [
+            {
+              ...root,
+              children: [
+                { id: "5", title: ++round === 1 ? "old" : "fresh", url: "https://example.invalid/" },
+              ],
+            },
+          ],
+        },
+      ];
+    },
+    async set(data) {
+      if (data.previous && round === 1) {
+        started.resolve();
+        await gate.promise;
+      }
+    },
+  });
+  await drain();
+  const s = x.sockets[0];
+  s.open();
+  s.message({ type: "ready", client });
+  await started.promise;
+  s.close();
+  await drain();
+  const retry = [...x.timers].find((t) => t.ms === 1000);
+  assert(retry);
+  retry.fn();
+  await drain();
+  const open = () => {
+    const b = x.sockets[1];
+    b.open();
+    b.message({ type: "ready", client });
+  };
+  if (x.sockets[1]) open();
+  gate.resolve();
+  await drain();
+  if (!x.sockets[1].readyState) open();
+  await drain();
+  assert.equal(x.sockets.length, 2);
+  assert.deepEqual(
+    x.sockets[1].sent.slice(1).map((o) => o.tree[0].title),
+    ["fresh"],
+  );
+});
+test("a pause during the final checkpoint can resume the same journal", async () => {
+  const gate = Promise.withResolvers(),
+    began = Promise.withResolvers();
+  const x = mock({ pair }, false, {
+    async set(data) {
+      if (data.previous) {
+        began.resolve();
+        await gate.promise;
+      }
+    },
+  });
+  await drain();
+  const s = x.sockets[0];
+  s.open();
+  s.message({ type: "ready", client });
+  await drain();
+  const plan = { id: "restore-1", from: [], target: [], bindings: {} };
+  s.message({ type: "plan", plan });
+  await began.promise;
+  s.message({ type: "scan", paused: true, planId: plan.id, client: { ...client, status: "paused" } });
+  gate.resolve();
+  await drain();
+  assert(!s.sent.some((x) => x.type === "ack"));
+  assert.equal(x.storage.journal.plan.id, plan.id);
+  // The paused snapshot is still read-only and receives its own Hub reply.
+  assert.equal(s.sent.filter((x) => x.type === "snapshot").length, 2);
+  s.message({ type: "state", paused: true, planId: plan.id, client: { ...client, status: "paused" } });
+  await drain();
+  s.message({ type: "scan", paused: false, planId: plan.id, client: { ...client, status: "syncing" } });
+  await drain();
+  assert.equal(s.sent.at(-1).type, "ack");
+  assert.equal(s.sent.at(-1).id, plan.id);
+});
+
+test("temporary storage read errors back off without discarding credentials", async () => {
+  let blocked = 2;
+  const x = mock({ pair }, false, {
+    async get(keys) {
+      if (Array.isArray(keys) && blocked-- > 0) throw new Error("storage unavailable");
+    },
+  });
+  await drain();
+  for (const ms of [1000, 2000]) {
+    assert.equal(x.sockets.length, 0);
+    assert.deepEqual(x.storage.pair, pair);
+    assert.equal(x.timers.size, 1);
+    const retry = [...x.timers][0];
+    assert.equal(retry.ms, ms);
+    retry.fn();
+    await drain();
+  }
+  assert.equal(x.sockets.length, 1);
+  assert.equal(x.timers.size, 1);
+  x.sockets[0].open();
+  assert.equal(x.sockets[0].sent[0].id, pair.id);
+});
