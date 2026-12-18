@@ -1,6 +1,6 @@
 [package]
 name = "bookmark-hub"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2024"
 
 [build-dependencies]
@@ -12,3 +12,6 @@ tauri = { version = "2", features = ["tray-icon", "image-png"] }
 hub = { path = "../../../crates/hub" }
 serde_json.workspace = true
 tokio.workspace = true
+libc = "0.2"
+tempfile = "3"
+sha2 = "0.10"

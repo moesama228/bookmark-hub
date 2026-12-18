@@ -20,6 +20,7 @@ const clients = browsers.map((name, i) => ({
     folderType: i === 0 ? "bookmarks-bar" : null,
     syncing: i !== 2,
   },
+  connectorVersion: version,
   active: false,
   online: true,
   fresh: true,
@@ -211,6 +212,45 @@ try {
   await ui.emulateMedia({ colorScheme: "light" });
   await ui.setViewportSize({ width: 640, height: 520 });
   Object.assign(state, initial, { clients });
+  clients[0].connectorVersion = "0.6.0";
+  clients[2].connectorVersion = null;
+  await ui.goto(server.origin);
+  const mismatch = ui.getByRole("alert").filter({ hasText: "连接器版本不一致" });
+  await mismatch.waitFor();
+  assert.match(await mismatch.innerText(), /Chrome.*Ego Lite/);
+  assert(!(await mismatch.innerText()).includes("Edge"));
+  await verifyProgress("version-notice");
+  await click("检查版本");
+  await ui.getByText("管理连接器", { exact: false }).first().waitFor();
+  assert.match(await ui.locator("dialog").innerText(), /0\.6\.0/);
+  await click("管理扩展");
+  await button("复制目录路径").waitFor();
+  assert.match(await ui.locator("dialog").innerText(), /不要移除/);
+  await verifyProgress("version-guide");
+  await ui.keyboard.press("Escape");
+  await click("预览合并");
+  await click("以一个浏览器为准");
+  const warning = ui.locator("dialog").getByRole("alert").filter({ hasText: "进度" });
+  await warning.waitFor();
+  assert.match(await warning.innerText(), /Chrome.*Ego Lite/);
+  await ui.emulateMedia({ colorScheme: "dark" });
+  await verifyProgress("version-before-replace");
+  await ui.locator(".risk input").check();
+  clients[0].connectorVersion = version;
+  clients[2].connectorVersion = version;
+  changes.emit("changed");
+  await warning.waitFor({ state: "detached" });
+  await waitFor(async () => !(await ui.locator(".risk input").isChecked()));
+  await ui.keyboard.press("Escape");
+  assert.equal(operations.length, 0);
+  await ui.emulateMedia({ colorScheme: "light" });
+  clients[2].online = false;
+  clients[2].status = "offline";
+  clients[2].connectorVersion = null;
+  changes.emit("changed");
+  await ui.getByText(/请先打开 Ego Lite/).waitFor();
+  assert.equal(await mismatch.count(), 0);
+  Object.assign(clients[2], { online: true, status: "pending", connectorVersion: version });
   await ui.goto(server.origin);
   await click("预览合并");
   const confirm = ui.locator(".scope-accept input");

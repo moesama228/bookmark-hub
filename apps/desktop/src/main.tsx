@@ -6,6 +6,7 @@ import { control, errorText } from "./api";
 import { useHub } from "./useHub";
 import { useAppearance } from "./useAppearance";
 import { Sidebar, sections, useShortcuts, type Page } from "./navigation";
+import { mismatches } from "./connectorVersion";
 import { browsers } from "./presentation";
 import { Settings } from "./settings";
 import { Spinner, Warning } from "./ui";
@@ -123,7 +124,10 @@ function App() {
         page={page}
         go={go}
         help={() => setDialog({ kind: "help" })}
-        needsAttention={!!data?.clients.some((c) => c.issue || c.verifyFailed)}
+        needsAttention={
+          !!data &&
+          (data.clients.some((c) => c.issue || c.verifyFailed) || mismatches(data.clients).length > 0)
+        }
       />
       <div className="handle" data-tauri-drag-region="" />
       <main key={page} aria-label={sections.find((s) => s.id === page)?.title}>

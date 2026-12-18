@@ -1,4 +1,4 @@
-// Rehearse an upgrade from a trusted 0.3.1, 0.4.0, 0.4.1, 0.5.0 or 0.6.0 source tree. Both generations use
+// Rehearse an upgrade from a trusted 0.3.1, 0.4.0, 0.4.1, 0.5.0, 0.6.0 or 0.7.0 source tree. Both generations use
 // real extension APIs in disposable profiles. Neither service opens the user DB.
 import assert from "node:assert/strict";
 import { copyFile, cp, readFile, writeFile, rename } from "node:fs/promises";
@@ -20,13 +20,17 @@ import {
   results,
   waitFor,
 } from "./harness.mjs";
-assert(process.argv[2], "Supply a trusted 0.3.1, 0.4.0, 0.4.1, 0.5.0 or 0.6.0 source directory");
+assert(process.argv[2], "Supply a trusted 0.3.1, 0.4.0, 0.4.1, 0.5.0, 0.6.0 or 0.7.0 source directory");
 assert.notEqual(process.env.BOOKMARK_REAL_BROWSERS, "1");
-assert(process.argv.length === 3 || (process.argv.length === 4 && process.argv[3] === "--reload"));
+assert(
+  process.argv.length === 3 ||
+    (process.argv.length === 4 && ["--reload", "--migrate"].includes(process.argv[3])),
+);
 const reloadInPlace = process.argv[3] === "--reload";
+const migrate = process.argv[3] === "--migrate";
 const old = path.resolve(process.argv[2]);
 const previous = JSON.parse(await readFile(old + "/package.json", "utf8")).version;
-assert(["0.3.1", "0.4.0", "0.4.1", "0.5.0", "0.6.0"].includes(previous));
+assert(["0.3.1", "0.4.0", "0.4.1", "0.5.0", "0.6.0", "0.7.0"].includes(previous));
 const e = await testEnv();
 const binary = e.base + "/test-host";
 const source = e.base + "/source";
@@ -35,9 +39,9 @@ const pages = [];
 const priorPages = [];
 const hash = (v) => createHash("sha256").update(JSON.stringify(v)).digest("hex");
 const summary = { from: previous, to: currentVersion, port };
-async function load(version) {
+async function load(version, directory = connector) {
   for (const name of browsers) {
-    const p = await e.launch(name, connector);
+    const p = await e.launch(name, directory);
     pages.push(p);
     assert.equal(await p.evaluate(() => chrome.runtime.getManifest().version), version);
   }
@@ -322,13 +326,22 @@ try {
     "New Hub, previous extension. Pairings, scopes, maps, backups, incidents and deliveries preserved.",
   );
   if (!reloadInPlace) await close();
-  const nextConnector = connector + ".next";
+  const nextConnector = migrate
+    ? e.base + "/Application Support/local.bookmarkhub.desktop/connector"
+    : connector + ".next";
   await cp(extension, nextConnector, { recursive: true, force: false, errorOnExist: true });
   await assertTestConnector(nextConnector, summary.to);
-  await rename(connector, connector + ".old");
-  await rename(nextConnector, connector);
-  if (reloadInPlace) await reload();
-  else await load(summary.to);
+  if (migrate) {
+    // Same extension key, different directory. Keep the original present
+    // so a stale worker or path cannot be mistaken for a successful move.
+    await load(summary.to, nextConnector);
+    await assertTestConnector(connector, previous);
+  } else {
+    await rename(connector, connector + ".old");
+    await rename(nextConnector, connector);
+    if (reloadInPlace) await reload();
+    else await load(summary.to);
+  }
   const updated = await e.sync(3, 2, 30000);
   assert.equal(updated.revision, 2);
   const workers = [];
@@ -371,7 +384,7 @@ try {
         .some((p) => p.url().endsWith("?setup=1")),
     );
   console.log(
-    "New extensions at the same path. All three retained credentials and exact trees. No setup tabs or extra history.",
+    "New extension workers active. All three retained credentials and exact trees. No setup tabs or extra history.",
   );
   await pages[2].evaluate(
     async (parentId) =>
@@ -410,6 +423,7 @@ try {
   summary.checks = {
     schema: 4,
     reloadInPlace,
+    migratedDirectory: migrate,
     pagesBeforeEdits,
     pagesAfterEdits: await checkOriginalPages(),
     matchedProfiles: 3,
@@ -430,10 +444,14 @@ try {
     await e.stop();
     summary.checks.interruptedImport = await upgradeInterruptedImport(
       binary + ".old",
-      connector + ".old",
+      migrate ? connector : connector + ".old",
     );
   }
-  const filename = reloadInPlace ? "upgrade-in-place.json" : "upgrade-v4.json";
+  const filename = migrate
+    ? "upgrade-directory-" + previous + ".json"
+    : reloadInPlace
+      ? "upgrade-in-place.json"
+      : "upgrade-v4.json";
   await writeFile(path.join(results, filename), JSON.stringify(summary, null, 2) + "\n");
   console.log("v4 upgrade, add/rename/delete from three sources and original trees passed");
 } finally {

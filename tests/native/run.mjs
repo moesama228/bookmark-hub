@@ -1,7 +1,7 @@
 import { build } from "./build.mjs";
 import { identity, root, results, waitFor, version } from "../harness.mjs";
 import assert from "node:assert/strict";
-import { copyFile, mkdtemp, rm, mkdir, rmdir, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, rm, mkdir, rmdir, writeFile, readFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { once } from "node:events";
 import { spawn, execFileSync } from "node:child_process";
@@ -22,7 +22,7 @@ const tree = [1, 2].map((n) => ({
   title: "临时书签 " + n,
   url: "https://example.invalid/" + n,
 }));
-function socket(auth, all, root = scope, emptyTarget = false) {
+function socket(auth, all, root = scope, emptyTarget = false, connectorVersion = version) {
   const ws = new WebSocket("ws://" + endpoint + "/v1/sync", { headers: { Origin: source } });
   all.push(ws);
   let snapshots = 0;
@@ -32,7 +32,7 @@ function socket(auth, all, root = scope, emptyTarget = false) {
     snapshots++;
     ws.send(JSON.stringify({ type: "snapshot", root, tree: observed }));
   };
-  ws.onopen = () => ws.send(JSON.stringify({ ...auth, protocol: 1, root, connectorVersion: version }));
+  ws.onopen = () => ws.send(JSON.stringify({ ...auth, protocol: 1, root, connectorVersion }));
   ws.onmessage = (e) => {
     const data = JSON.parse(e.data);
     if (!plan && (data.type === "ready" || data.type === "scan")) send();
@@ -289,6 +289,18 @@ export async function exercise(test) {
     );
     await click("dialog .install-actions button");
     await expect((d) => d.text.includes("未找到 Chrome") && d.text.includes("复制目录路径"));
+    const fixed = test.dir + "/data/connector";
+    const prepared = await ui(
+      `window.__TAURI_INTERNALS__.invoke('prepare_browser',{browser:'Chrome'}).then(x=>x.path)`,
+    );
+    assert.equal(prepared, fixed);
+    execFileSync("/usr/bin/diff", [
+      "-qr",
+      "-x",
+      ".bookmark-hub",
+      test.app + "/Contents/Resources/connector",
+      fixed,
+    ]);
     await capture("installation");
     await click("dialog .install-actions button");
     await waitFor(() => ui('document.querySelector(".install-actions button")?.innerText==="已复制"'));
@@ -301,13 +313,20 @@ export async function exercise(test) {
     });
     assert.equal(res.status, 200);
     auth = await res.json();
-    const client = socket(auth, app.sockets);
+    const client = socket(auth, app.sockets, scope, false, "0.6.0");
     const status = async () => (await action("status")).clients[0]?.status;
     await waitFor(async () => (await status()) === "pending");
     await delay(100);
     assert.equal((await win()).reads, hidden.reads, "hidden window should not read status");
     await menu("Chrome");
-    await expect((d) => d.title === "Chrome" && d.text.includes("待合并"));
+    await expect(
+      (d) =>
+        d.title === "Chrome" &&
+        d.text.includes("待合并") &&
+        d.text.includes("0.6.0") &&
+        d.text.includes("不要移除"),
+    );
+    await capture("legacy-connector");
     await menu("activity");
     await delay(110);
     assert.equal((await app.dom()).title, "Chrome", "never replace an open modal");
@@ -322,7 +341,7 @@ export async function exercise(test) {
     });
     await waitFor(async () => (await status()) === "synced");
     await menu("open");
-    await expect((d) => d.text.includes("2 个书签"));
+    await expect((d) => d.text.includes("2 个书签") && d.text.includes("连接器版本不一致"));
     const first = client.count();
     await command("wake");
     await waitFor(async () => client.count() > first && (await status()) === "synced");
@@ -626,6 +645,27 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       await failed.stop();
     }
     await rmdir(obstacle);
+    // Publishing must fail closed without disabling the local sync service.
+    const fixed = dir + "/data/connector";
+    await mkdir(fixed);
+    await writeFile(fixed + "/unrelated", "leave intact");
+    const protectedApp = await start({ ...product, dir, id });
+    try {
+      await waitFor(async () => (await protectedApp.win()).loads === 1, 15000);
+      await protectedApp.expect((d) => d.text.includes("已保留原目录") && d.text.includes("添加浏览器"));
+      assert.equal((await protectedApp.action("status")).revision, 0);
+      assert.equal(await readFile(fixed + "/unrelated", "utf8"), "leave intact");
+      assert(
+        await protectedApp.ui(
+          `window.__TAURI_INTERNALS__.invoke('prepare_browser',{browser:'Chrome'}).then(()=>false,()=>true)`,
+        ),
+      );
+      console.log("Foreign directory retained, local service available, no fallback to app resources");
+    } finally {
+      await protectedApp.stop();
+    }
+    await rm(fixed + "/unrelated");
+    await rmdir(fixed);
     await exercise({ ...product, dir, id });
   } finally {
     await rm(dir, { recursive: true, force: true });

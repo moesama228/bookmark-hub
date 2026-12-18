@@ -39,7 +39,7 @@ function mock(initial = {}, paused = false, storageHooks = {}) {
   }
   const runtime = {
     id: "test",
-    getManifest: () => ({ version: manifest.version }),
+    getManifest: () => ({ version: storageHooks.reportedVersion ?? manifest.version }),
     onMessage: event(),
     onInstalled: event(),
     onStartup: event(),
@@ -235,6 +235,13 @@ test("forget cancels retries and a stale socket cannot send the new pairing", as
   assert.equal(x.timers.size, 0);
   socket.open();
   assert.deepEqual(socket.sent, []);
+});
+test("a surviving worker reports its own build even if the manifest has been replaced", async () => {
+  const x = mock({ pair }, false, { reportedVersion: "99.0.0" });
+  await drain();
+  const socket = x.sockets[0];
+  socket.open();
+  assert.equal(socket.sent[0].connectorVersion, manifest.version);
 });
 test("unchanged pongs do not churn storage or redraw badges; a real revoke is retained across close", async () => {
   const x = mock({ pair, previous: [] });
@@ -437,6 +444,7 @@ test("a pause during the final checkpoint can resume the same journal", async ()
   assert.equal(x.storage.journal.plan.id, plan.id);
   // The paused snapshot is still read-only and receives its own Hub reply.
   assert.equal(s.sent.filter((x) => x.type === "snapshot").length, 2);
+  assert.equal(s.sent.at(-1).journal, plan.id);
   s.message({ type: "state", paused: true, planId: plan.id, client: { ...client, status: "paused" } });
   await drain();
   s.message({ type: "scan", paused: false, planId: plan.id, client: { ...client, status: "syncing" } });

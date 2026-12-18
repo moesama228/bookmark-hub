@@ -211,13 +211,16 @@ dependencies = [
 
 [[package]]
 name = "bookmark-hub"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "cc",
  "hub",
+ "libc",
  "serde_json",
+ "sha2 0.10.9",
  "tauri",
  "tauri-build",
+ "tempfile",
  "tokio",
 ]
 

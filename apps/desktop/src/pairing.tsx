@@ -2,6 +2,7 @@ import { useEffect, useState, useRef } from "react";
 import { Check, ChevronRight, Copy, FolderOpen, ShieldCheck } from "lucide-react";
 import { BrowserIcon, Modal, Spinner, Warning } from "./ui";
 import { control, copySetupValue, errorText, reveal, prepareBrowser, type Installation } from "./api";
+import { mismatches, expectedVersion } from "./connectorVersion";
 import { browsers as supported } from "./presentation";
 import type { BrowserName, Client, Status } from "../../../packages/protocol";
 
@@ -76,7 +77,7 @@ function SetupControls({
           {copied === address ? <Check /> : <Copy />}
         </button>
         {manage ? (
-          <span>重新加载连接器，保留现有配对。</span>
+          <span>已用固定目录安装时，点「重新加载」。</span>
         ) : (
           <span>开启「{edge ? "开发人员模式" : "开发者模式"}」</span>
         )}
@@ -128,13 +129,19 @@ function SetupControls({
 }
 export function ConnectorManager({ client }: { client: Client }) {
   const setup = useSetup(client.name);
+  const mismatch = mismatches([client]).length > 0;
   return (
-    <details className="connector-manager">
+    <details className="connector-manager" open={mismatch}>
       <summary>
         <ChevronRight />
         管理连接器<span>{!client.online ? "等待连接" : client.connectorVersion || "版本未上报"}</span>
       </summary>
+      {mismatch && <p className="connector-hint">桌面端为 {expectedVersion}，请核对连接器版本。</p>}
+      <p className="connector-hint">
+        从应用包或备份迁移时，选「加载解压后的扩展」，选择应用提供的固定目录。不要移除原扩展。
+      </p>
       <SetupControls setup={setup} manage />
+      {setup.install && <p className="connector-path">{setup.install.path}</p>}
       {setup.error && <Warning>{setup.error}</Warning>}
     </details>
   );

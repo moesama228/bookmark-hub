@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { Operation, Preview, Tree } from "../../../packages/protocol";
+import type { Client, Operation, Preview, Tree } from "../../../packages/protocol";
 import { control, errorText } from "./api";
 import { needsCenterDiff } from "./reviewModel";
 
@@ -25,12 +25,29 @@ async function request(op: Operation): Promise<Plan> {
 
 // A confirmation always refers to one successfully loaded operation and stamp.
 // Neither a prior request nor a rejected apply can repopulate that plan.
-export function usePreview(initial: Operation, paused: boolean, close: () => void, done: () => void) {
+export function usePreview(
+  initial: Operation,
+  paused: boolean,
+  close: () => void,
+  done: () => void,
+  clients: Client[],
+) {
   const [intent, setIntent] = useState({ op: initial });
   const [plan, setPlan] = useState<Plan>({ phase: "loading" });
-  const [confirm, setConfirm] = useState(false);
+  const [accepted, setAccepted] = useState<string>();
   const [clientIndex, setClient] = useState(0);
   const { op } = intent;
+  const versions =
+    op.kind === "replace" || op.kind === "join"
+      ? JSON.stringify(clients.map((c) => [c.id, c.online, c.connectorVersion]))
+      : "";
+  const confirm = accepted === versions;
+  function setConfirm(value: boolean) {
+    setAccepted(value ? versions : undefined);
+  }
+  useEffect(() => {
+    setAccepted(undefined);
+  }, [versions]);
   const preview = "preview" in plan ? plan.preview : undefined;
   const busy = plan.phase === "applying";
   const loading = plan.phase === "loading";

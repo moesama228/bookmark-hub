@@ -77,6 +77,7 @@ struct Checkpoint {
 enum Input {
     Ping,
     Snapshot {
+        journal: Option<Uuid>,
         root: Root,
         tree: Tree,
         #[serde(default)]
@@ -218,6 +219,7 @@ impl Core {
     // The fresh marker is never deserialized and is reset on wake/reconnect.
     fn exact_read(&self, i: usize, input: &Input) -> bool {
         let Input::Snapshot {
+            journal: _,
             root,
             tree,
             outside,
@@ -290,10 +292,24 @@ impl Core {
         let mut next = "state";
         match input {
             Input::Snapshot {
+                journal,
                 root,
                 tree,
                 outside,
             } => {
+                // A paused snapshot can arrive after the last participant
+                // became ready. A matching journal is a reason to request
+                // replay, never evidence that the partial tree is correct.
+                if draft.seed.is_some()
+                    && ready
+                    && !draft.paused
+                    && c.root == root
+                    && let Some(pid) = journal
+                    && c.plan.as_ref().is_some_and(|p| p.id == pid)
+                {
+                    sync_engine::validate(&tree)?;
+                    return self.info(id, session, "rescan");
+                }
                 observed = true;
                 c.verification_error = None;
                 send_plan = draft.observe(id, root, tree, outside, now(), &mut backups)?;
@@ -611,6 +627,7 @@ mod activity_tests {
             id,
             id,
             Input::Snapshot {
+                journal: None,
                 root,
                 tree,
                 outside: Default::default(),
@@ -664,6 +681,39 @@ mod activity_tests {
         assert_eq!(c.state.clients[1].revision, 2);
     }
 
+    #[test]
+    fn delayed_snapshot_with_matching_journal_requests_revalidation_not_a_hold() {
+        for matching in [true, false] {
+            let (hub, source, target, _) = setup();
+            let mut c = hub.lock().unwrap();
+            c.state.seed = Some(source);
+            let client = &mut c.state.clients[1];
+            let root = client.root.clone();
+            client.observed = Some(vec![]);
+            client.mark(vec![], Default::default(), 0, 0);
+            observe(&mut c, target, vec![]);
+            assert_eq!(observe(&mut c, target, vec![])["type"], "plan");
+            let pid = c.state.clients[1].plan.as_ref().unwrap().id;
+            // An in-flight paused read arrives after the source reconnected.
+            let journal = if matching { pid } else { Uuid::new_v4() };
+            let message =
+                json!({"type":"snapshot","root":root,"tree":[add("1","first")],"journal":journal});
+            let reply = c
+                .receive(target, target, serde_json::from_value(message).unwrap())
+                .unwrap();
+            let client = &c.state.clients[1];
+            if matching {
+                assert_eq!(reply["type"], "rescan");
+                assert_eq!(reply["planId"], json!(pid));
+                assert!(client.issue.is_none());
+                assert_eq!(client.plan.as_ref().unwrap().id, pid);
+            } else {
+                assert!(client.issue.is_some());
+            }
+            assert_eq!(client.revision, 0);
+            assert_eq!(c.state.seed, Some(source));
+        }
+    }
     #[test]
     fn last_target_ack_requires_a_new_source_read_before_bidirectional_sync() {
         let (hub, source, target, _) = setup();
@@ -806,6 +856,7 @@ mod activity_tests {
         let tree = c.state.clients[0].observed.clone().unwrap();
         let root = c.state.clients[0].root.clone();
         let sample = Input::Snapshot {
+            journal: None,
             root,
             tree,
             outside: Default::default(),
@@ -838,6 +889,7 @@ mod activity_tests {
         let raw = c.state.clients[0].observed.clone().unwrap();
         let root = c.state.clients[0].root.clone();
         let snapshot = || Input::Snapshot {
+            journal: None,
             root: root.clone(),
             tree: raw.clone(),
             outside: Default::default(),
@@ -858,6 +910,7 @@ mod activity_tests {
                 a,
                 a,
                 Input::Snapshot {
+                    journal: None,
                     root: root.clone(),
                     tree: edited,
                     outside: Default::default(),
@@ -902,6 +955,7 @@ mod activity_tests {
                 a,
                 a,
                 Input::Snapshot {
+                    journal: None,
                     root,
                     tree: vec![good[0].clone(), good[0].clone()],
                     outside: Default::default(),
@@ -929,6 +983,7 @@ mod activity_tests {
                     a,
                     a,
                     Input::Snapshot {
+                        journal: None,
                         root: root.clone(),
                         tree: vec![good[0].clone(), good[0].clone()],
                         outside: Default::default()
@@ -1449,6 +1504,7 @@ mod lifecycle_tests {
                 id,
                 session,
                 Input::Snapshot {
+                    journal: None,
                     root: root.clone(),
                     tree: vec![],
                     outside: Default::default(),

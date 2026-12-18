@@ -54,6 +54,7 @@ export type Client = {
 };
 export type Code = { code: string; expires: number };
 export type Status = {
+  connectorError?: string;
   initialSource?: string | null;
   cycle?: number;
   activityVersion: number;

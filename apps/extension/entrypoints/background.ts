@@ -1,4 +1,5 @@
 /// <reference lib="webworker" />
+import { version as workerVersion } from "../../../package.json";
 import { defineBackground } from "wxt/utils/define-background";
 import { execute, Interrupted, read, RootChanged, same } from "../bookmarks";
 import { clearJournal, journalHeader, savedPlan, failureCheckpoint } from "../journal";
@@ -110,6 +111,7 @@ export default defineBackground(() => {
     pending = true;
     dirty = false;
     const owner = pairing;
+    const journal = (await journalHeader())?.plan.id;
     const snapshot = await read(owner.root, previous);
     if (socket !== ws || owner !== pairing || !connected) return;
     // Remember moved-out IDs until confirmed. Do not transmit any information
@@ -120,7 +122,7 @@ export default defineBackground(() => {
       if (socket !== ws || owner !== pairing || !connected) return;
       previous = next;
     }
-    send(socket, { type: "snapshot", ...snapshot });
+    send(socket, { type: "snapshot", ...snapshot, journal });
   }
   function schedule(wait = 300) {
     dirty = true;
@@ -317,7 +319,8 @@ export default defineBackground(() => {
           JSON.stringify({
             ...pairing,
             protocol,
-            connectorVersion: chrome.runtime.getManifest().version,
+            // A worker can outlive its manifest during an unpacked upgrade.
+            connectorVersion: workerVersion,
           }),
         );
       };

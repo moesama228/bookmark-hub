@@ -172,6 +172,40 @@ test("a completed creation that disappears before verification is not retried", 
   assert.equal(f.calls.length, 1);
   assert.equal(f.outside.length, 1);
 });
+test("a delayed creation event during final verification requires a clean reread, never a second write", async () => {
+  const f = fixture([], [link("A", "from remote")]);
+  const api = chrome.bookmarks;
+  const emit = api.onCreated.emit;
+  let delayed, reads = 0;
+  api.onCreated.emit = (...args) => (delayed = args);
+  f.hooks.beforeRead = () => {
+    if (++reads === 2) emit(...delayed);
+  };
+  const ack = await f.run();
+  assert.equal(ack.type, "ack");
+  assert.deepEqual(ack.tree, f.inside);
+  assert.equal(reads, 3);
+  assert.equal(f.calls.length, 1);
+});
+test("a concurrent edit after the snapshot or repeated invalidation must still stop verification", async () => {
+  for (const edit of [true, false]) {
+    const f = fixture([], [link("A", "from remote")]);
+    const api = chrome.bookmarks;
+    const readTree = api.getTree;
+    let reads = 0;
+    api.getTree = async () => {
+      const tree = await readTree();
+      if (++reads === 2 || (reads === 3 && !edit)) {
+        if (edit) f.inside[0].title = "local edit";
+        api.onChanged.emit(f.inside[0].id, { title: f.inside[0].title });
+      }
+      return tree;
+    };
+    await assert.rejects(f.run(), Interrupted);
+    assert.equal(f.calls.length, 1);
+    if (edit) assert.equal(f.inside[0].title, "local edit");
+  }
+});
 test("an intervening edit must not be overwritten between verified operations", async () => {
   const [x, y] = [link("3", "one"), link("4", "two")];
   const f = fixture(

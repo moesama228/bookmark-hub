@@ -225,7 +225,10 @@ try {
   await button("复制扩展页地址 edge://extensions/").click();
   assert.equal(await copied(), "edge://extensions/");
   await button("复制目录路径").click();
-  assert.equal(await copied(), "/Applications/Bookmark Hub.app/Contents/Resources/connector");
+  assert.equal(
+    await copied(),
+    "/Users/test/Library/Application Support/local.bookmarkhub.desktop/connector",
+  );
   await button("复制").click();
   assert.equal(await copied(), await ui.locator(".code").innerText());
   await ui.evaluate(() => (window.rejectCopy = true));

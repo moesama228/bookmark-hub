@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod connector;
 mod lifecycle;
 mod macos;
 mod menu;
@@ -15,26 +16,42 @@ use std::{
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 
 struct Runtime(Result<Hub, String>);
+struct Connector(Result<PathBuf, String>);
 
 #[tauri::command]
-async fn control(runtime: State<'_, Runtime>, request: Action) -> Result<Value, String> {
+async fn control(
+    app: AppHandle,
+    runtime: State<'_, Runtime>,
+    request: Action,
+) -> Result<Value, String> {
     let hub = runtime.0.as_ref().map_err(|e| e.clone())?;
     let hub = hub.clone();
-    tauri::async_runtime::spawn_blocking(move || hub.action(request).map_err(|e| e.to_string()))
-        .await
-        .map_err(|_| "本地操作未完成，请重新核对。".to_string())?
+    let status = matches!(request, Action::Status);
+    let mut result = tauri::async_runtime::spawn_blocking(move || {
+        hub.action(request).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|_| "本地操作未完成，请重新核对。".to_string())??;
+    if status && let Err(reason) = connector_path(&app) {
+        result["connectorError"] = Value::String(reason);
+    }
+    Ok(result)
 }
 
 fn connector_path(app: &AppHandle) -> Result<PathBuf, String> {
-    let folder = app
+    app.try_state::<Connector>()
+        .ok_or("请先启动本机服务。")?
+        .0
+        .clone()
+}
+
+fn prepare_connector(app: &AppHandle, dir: &Path) -> Result<PathBuf, String> {
+    let source = app
         .path()
         .resource_dir()
         .map_err(|e| e.to_string())?
         .join("connector");
-    if !folder.join("manifest.json").is_file() {
-        return Err("未找到随应用附带的连接器目录".into());
-    }
-    Ok(folder)
+    connector::prepare(&source, dir, env!("CARGO_PKG_VERSION"))
 }
 
 fn reveal_path(folder: &Path) -> Result<(), String> {
@@ -44,7 +61,7 @@ fn reveal_path(folder: &Path) -> Result<(), String> {
         .status()
         .map_err(|e| e.to_string())?;
     if !status.success() {
-        return Err("无法打开访达，请在安装包中查找连接器。".into());
+        return Err("无法打开访达，请复制固定目录路径。".into());
     }
     Ok(())
 }
@@ -77,6 +94,8 @@ fn launch(app: &AppHandle) -> Result<(Hub, TcpListener), String> {
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
     let hub =
         Hub::open(dir.join("bookmarks.sqlite")).map_err(|e| format!("无法打开本地数据库。{e}"))?;
+    // A failed connector update must not disable existing pairings or recovery.
+    app.manage(Connector(prepare_connector(app, &dir)));
     Ok((hub, listener))
 }
 

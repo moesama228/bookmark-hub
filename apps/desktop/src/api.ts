@@ -97,7 +97,7 @@ export async function prepareBrowser(browser: string) {
       requested: true,
       found: true,
       selected: true,
-      path: "/Applications/Bookmark Hub.app/Contents/Resources/connector",
+      path: "/Users/test/Library/Application Support/local.bookmarkhub.desktop/connector",
     };
   return invoke<Installation>("prepare_browser", { browser });
 }

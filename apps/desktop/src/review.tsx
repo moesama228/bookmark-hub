@@ -12,6 +12,7 @@ import {
   deletionNotice,
   needsCenterDiff,
 } from "./reviewModel";
+import { mismatches, describeVersion } from "./connectorVersion";
 import { usePreview } from "./usePreview";
 
 function Candidates({
@@ -95,7 +96,7 @@ export function Review({
     apply,
     clientIndex,
     setClient,
-  } = usePreview(initial, data.paused, close, done);
+  } = usePreview(initial, data.paused, close, done, data.clients);
   const name = op.kind === "resolve" ? data.clients.find((c) => c.id === op.id)?.name : "";
   const current = preview?.changes?.[clientIndex];
   const single = op.kind === "restoreBrowser";
@@ -108,6 +109,7 @@ export function Review({
   const replacing = op.kind === "replace";
   const origin = replacing ? data.clients.find((c) => c.id === op.id) : undefined;
   const affected = data.clients.filter((c) => c.active || op.kind === "join" || replacing);
+  const updates = mismatches(affected);
   const mixed = mixedRoots(affected);
   const hasMismatch = (op.kind === "join" || replacing) && mixed;
   const sameScope = !mixed && new Set(affected.map(rootText)).size === 1;
@@ -234,6 +236,14 @@ export function Review({
         )}
         {(op.kind === "join" || replacing) && (
           <>
+            {updates.length > 0 && (
+              <Warning>
+                <span>
+                  {updates.map(describeVersion).join("、")}{" "}
+                  与桌面端版本不一致。旧版可能导入较慢且不显示进度。建议先返回概览检查版本。
+                </span>
+              </Warning>
+            )}
             <div className="join-order">
               {data.revision === 0 ? (
                 <label className="field">

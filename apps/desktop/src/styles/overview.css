@@ -335,3 +335,11 @@
     margin: 16px 0 7px;
   }
 }
+.connector-notice {
+  display: flex;
+  flex: 1;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}

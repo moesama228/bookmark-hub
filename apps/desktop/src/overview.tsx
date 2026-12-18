@@ -28,6 +28,8 @@ import {
   storage,
   writeProgress,
 } from "./presentation";
+import { mismatches } from "./connectorVersion";
+import { Warning } from "./ui";
 import { Latest } from "./activity";
 
 type Props = {
@@ -241,8 +243,15 @@ function BrowserRow({ client: c, open }: { client: Client; open: () => void }) {
 export function Overview(props: Props) {
   const { data, adding, add, logs, details, preview } = props;
   const { clients, revision } = data;
-  if (!clients.length && !revision) return <Intro add={add} adding={adding} />;
+  if (!clients.length && !revision)
+    return (
+      <>
+        {data.connectorError && <Warning>{data.connectorError}</Warning>}
+        <Intro add={add} adding={adding} />
+      </>
+    );
   const model = overview(data);
+  const updates = mismatches(clients);
   const first = !revision && clients.length === 1 && clients[0].status === "pending";
   return (
     <>
@@ -264,6 +273,19 @@ export function Overview(props: Props) {
         </div>
         {model.description && <p className="explanation">{model.description}</p>}
       </section>
+      {data.connectorError && <Warning>{data.connectorError}</Warning>}
+      {updates.length > 0 && (
+        <Warning>
+          <div className="connector-notice">
+            <span>
+              <strong>连接器版本不一致</strong> · {updates.map((c) => c.name).join("、")}
+            </span>
+            <button className="text" onClick={() => props.details(updates[0].id)}>
+              检查版本
+            </button>
+          </div>
+        </Warning>
+      )}
       {data.initialSource && (
         <p className="scope-note">
           首次覆盖 · {clients.find((c) => c.id === data.initialSource)?.name} 保持只读。

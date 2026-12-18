@@ -134,9 +134,14 @@ export async function execute(
     return snapshot.tree;
   }
   async function verify() {
-    const tree = await readCurrent();
-    if (!matches(tree) || guard?.invalidated()) throw new Interrupted();
-    return tree;
+    // The browser may deliver our last event during getTree, after the
+    // guard reset. Require a quiet, matching snapshot; never retry a write.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const tree = await readCurrent();
+      if (!matches(tree)) throw new Interrupted();
+      if (!guard?.invalidated()) return tree;
+    }
+    throw new Interrupted();
   }
   try {
     let actual = await readCurrent();

@@ -27,7 +27,7 @@
 - 只改文档或忽略规则时，检查相对链接、命令入口，并用 `git check-ignore -v --no-index` 同时验证应忽略的样本和应保留的源码。
 - 浏览器联调前运行 `npx playwright install chromium`。默认用三个临时 Chromium 配置模拟三端。共享输出目录的测试串行运行。端口冲突时为整条命令设置空闲的 `BOOKMARK_TEST_PORT`。
 - 首次导入性能用 `npm run test:import`。在同一台机器上用相同的[合成数据](tests/import-speed.mjs)和发布模式测试服务交替比较，分别记录各端回执与三端核对完成的耗时。
-- 后台资源对比按 [采样说明](tests/native-idle/README.md) 执行。升级演练用 `npm run test:upgrade -- /path/to/old-source`，先按 [升级脚本](tests/upgrade.mjs) 核对可信旧源码的版本和目录。
+- 后台资源对比按 [采样说明](tests/native-idle/README.md) 执行。升级演练用 `npm run test:upgrade -- /path/to/old-source`，先按 [升级脚本](tests/upgrade.mjs) 核对可信旧源码的版本和目录。追加 `--migrate` 验证改用固定目录后保留配对，追加 `--reload` 验证原路径重载。
 - 交付时说明实际跑过的检查、未覆盖的环境和剩余风险。模拟结果与真机结果分开说明。文档只随操作步骤或风险变化而改，回归证据写进测试，测量结果留在本地。
 
 ## 开发约定（oil-dev）

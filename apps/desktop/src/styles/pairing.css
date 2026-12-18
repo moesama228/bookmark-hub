@@ -187,3 +187,14 @@
     margin-top: 12px;
   }
 }
+
+.connector-hint,
+.connector-path {
+  margin: 6px 0 8px 24px;
+  line-height: 1.5;
+}
+.connector-path {
+  user-select: text;
+  overflow-wrap: anywhere;
+  color: var(--secondary);
+}
