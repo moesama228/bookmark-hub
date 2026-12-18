@@ -63,8 +63,24 @@ function Intro({ add, adding }: Pick<Props, "add" | "adding">) {
 }
 
 type Summary = ReturnType<typeof overview>;
+
+function SyncedIcon() {
+  return (
+    <svg
+      viewBox="0 0 48 48"
+      fill="none"
+      stroke="currentColor"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M7 22a17.25 17.25 0 0 1 32-7M39 8v7h-7M41 26a17.25 17.25 0 0 1-32 7M9 40v-7h7" />
+      <path d="M17.5 24.5 22 29l8.5-8.5" strokeWidth="3" />
+    </svg>
+  );
+}
+
 const glyphs = {
-  synced: Check,
+  synced: SyncedIcon,
   checking: RefreshCw,
   offline: MonitorOff,
   paused: CirclePause,
@@ -78,11 +94,6 @@ function Seal({ state }: { state: Summary["state"] }) {
   const Icon = glyphs[state];
   return (
     <span className={"seal " + state} aria-hidden="true">
-      {state === "synced" && (
-        <svg className="seal-ring" viewBox="0 0 48 48" fill="none">
-          <path d="M7 22a17 17 0 0 1 30-9l3 4m0-9v9h-9M41 26a17 17 0 0 1-30 9l-3-4m0 9v-9h9" />
-        </svg>
-      )}
       <Icon className={state === "checking" ? "spin" : undefined} />
     </span>
   );

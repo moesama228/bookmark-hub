@@ -18,7 +18,6 @@
   color: var(--link);
 }
 .seal svg {
-  grid-area: 1/1;
   width: 29px;
   height: 29px;
   stroke-width: 2;
@@ -27,18 +26,10 @@
   color: var(--green);
   background: var(--green-bg);
 }
-.seal.synced .seal-ring {
+.seal.synced svg {
   width: 50px;
   height: 50px;
-  stroke: currentColor;
   stroke-width: 2.6;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-.seal.synced svg:last-child {
-  width: 19px;
-  height: 19px;
-  stroke-width: 3;
 }
 .seal.issue {
   color: var(--orange);
@@ -267,7 +258,7 @@
     width: 52px;
     height: 52px;
   }
-  .seal.synced .seal-ring {
+  .seal.synced svg {
     width: 44px;
     height: 44px;
   }
