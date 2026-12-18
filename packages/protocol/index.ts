@@ -189,3 +189,6 @@ export type ChangePoint = {
   order?: string[];
 };
 export type ActivityChange = { kind: string; before: ChangePoint | null; after: ChangePoint | null };
+
+// Optional on authenticated, idle Hub replies. Both digests are SHA-256 hex.
+export type ConnectorUpdate = { version: string; manifest: string; worker: string };

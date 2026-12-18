@@ -77,7 +77,7 @@ function SetupControls({
           {copied === address ? <Check /> : <Copy />}
         </button>
         {manage ? (
-          <span>已用固定目录安装时，点「重新加载」。</span>
+          <span>保持开发者模式开启。固定目录更新未生效时，待写入结束后点「重新加载」。</span>
         ) : (
           <span>开启「{edge ? "开发人员模式" : "开发者模式"}」</span>
         )}

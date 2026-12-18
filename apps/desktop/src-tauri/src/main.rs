@@ -95,7 +95,12 @@ fn launch(app: &AppHandle) -> Result<(Hub, TcpListener), String> {
     let hub =
         Hub::open(dir.join("bookmarks.sqlite")).map_err(|e| format!("无法打开本地数据库。{e}"))?;
     // A failed connector update must not disable existing pairings or recovery.
-    app.manage(Connector(prepare_connector(app, &dir)));
+    let connector = prepare_connector(app, &dir).and_then(|path| {
+        hub.offer_connector(&path, env!("CARGO_PKG_VERSION"))
+            .map_err(|_| "无法校验连接器，请检查固定目录并重新打开应用。".to_string())?;
+        Ok(path)
+    });
+    app.manage(Connector(connector));
     Ok((hub, listener))
 }
 

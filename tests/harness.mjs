@@ -91,11 +91,13 @@ export async function testEnv() {
   // Pin one binary for the whole trial. A parallel build must not replace
   // the host in the middle of a simulated restart.
   const executable = path.join(base, "test-host");
-  async function start() {
+  async function start(update) {
     if (!existsSync(executable)) await copyFile(path.join(root, "target/debug/test-host"), executable);
     host = spawn(executable, [], {
       env: {
         ...process.env,
+        BOOKMARK_TEST_CONNECTOR: update?.directory ?? "",
+        BOOKMARK_TEST_VERSION: update?.version ?? "",
         BOOKMARK_TEST_KEY: key,
         BOOKMARK_TEST_PORT: String(port),
         BOOKMARK_TEST_DB: base + "/state.test.sqlite",

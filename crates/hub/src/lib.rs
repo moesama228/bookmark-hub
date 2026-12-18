@@ -62,6 +62,7 @@ pub struct BrowserIndicator {
     pub incident: Option<Uuid>,
 }
 struct Core {
+    connector: Option<wire::ConnectorUpdate>,
     store: Store,
     state: State,
     online: HashMap<Uuid, Uuid>,
@@ -181,6 +182,7 @@ impl Hub {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let (store, state) = Store::open(path.as_ref())?;
         let core = Core {
+            connector: None,
             store,
             state,
             online: HashMap::new(),

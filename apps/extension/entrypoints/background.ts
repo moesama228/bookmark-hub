@@ -3,7 +3,8 @@ import { version as workerVersion } from "../../../package.json";
 import { defineBackground } from "wxt/utils/define-background";
 import { execute, Interrupted, read, RootChanged, same } from "../bookmarks";
 import { clearJournal, journalHeader, savedPlan, failureCheckpoint } from "../journal";
-import type { BrowserName, Client, Root, Plan } from "../../../packages/protocol";
+import { canReload } from "../update";
+import type { BrowserName, Client, Root, Plan, ConnectorUpdate } from "../../../packages/protocol";
 import { protocol } from "../../../packages/protocol";
 
 type Pair = { id: string; name: BrowserName; token: string; root: Root };
@@ -12,6 +13,7 @@ type Incoming = {
   client?: Client;
   plan?: Plan;
   planId?: string;
+  connectorUpdate?: ConnectorUpdate;
   ackId?: string;
   paused?: boolean;
   revision?: number;
@@ -181,6 +183,35 @@ export default defineBackground(() => {
     send(socket, answer);
   }
 
+  let checkedUpdate: string | undefined;
+  async function reloadIfIdle(data: Incoming, socket: WebSocket) {
+    const update = data.connectorUpdate;
+    const idle = () =>
+      ws === socket && connected && !pending && !blocked && !importing && !editingCredentials;
+    if (!update || data.planId || data.client?.verifyFailed || !idle()) return false;
+    try {
+      const key = workerVersion + ">" + update.version;
+      if (checkedUpdate === key) return false;
+      const saved = await chrome.storage.local.get(["journal", "reloadAttempt"]);
+      if (saved.journal || !idle()) return false;
+      checkedUpdate = key;
+      if (saved.reloadAttempt === key || !(await canReload(update)) || !idle()) return false;
+      // Persist before the browser discards this worker. If it starts the
+      // old script again, stay connected instead of entering a reload loop.
+      await chrome.storage.local.set({ reloadAttempt: key });
+      if (!idle()) return false;
+    } catch {
+      // An old directory or inaccessible build leaves manual reload available.
+      return false;
+    }
+    connected = false;
+    ws = undefined;
+    socket.close();
+    backoff();
+    chrome.runtime.reload();
+    return true;
+  }
+
   async function incoming(data: Incoming, socket: WebSocket) {
     if (ws !== socket) return;
     const { type, client } = data;
@@ -252,6 +283,7 @@ export default defineBackground(() => {
         dirty = true;
         return;
       }
+      if (await reloadIfIdle(data, socket)) return;
       const saved = await journalHeader();
       if (saved && saved.plan.id === data.planId && !blocked && !paused) {
         await apply(await savedPlan(saved), socket);
@@ -270,6 +302,7 @@ export default defineBackground(() => {
       dirty = true;
     }
     pending = false;
+    if ((type === "acked" || type === "state") && (await reloadIfIdle(data, socket))) return;
     if (client.status === "synced" && !dirty && previous.length !== client.bookmarks + client.folders) {
       previous = (await read(client.root)).tree.map((n) => n.id);
       await chrome.storage.local.set({ previous });

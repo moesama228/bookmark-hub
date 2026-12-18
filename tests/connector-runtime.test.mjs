@@ -1,6 +1,7 @@
 // Exercise the bundled MV3 worker with deterministic storage, sockets and
 // timers. No browser, operating system credential provider or network is used.
 import test from "node:test";
+import { createHash, webcrypto } from "node:crypto";
 import assert from "node:assert/strict";
 import { runInNewContext } from "node:vm";
 import { readFile } from "node:fs/promises";
@@ -39,6 +40,7 @@ function mock(initial = {}, paused = false, storageHooks = {}) {
   }
   const runtime = {
     id: "test",
+    reload: () => steps.push("reload"),
     getManifest: () => ({ version: storageHooks.reportedVersion ?? manifest.version }),
     onMessage: event(),
     onInstalled: event(),
@@ -131,6 +133,9 @@ function mock(initial = {}, paused = false, storageHooks = {}) {
   const steps = [];
   runInNewContext(worker, {
     chrome,
+    crypto: webcrypto,
+    AbortSignal,
+    fetch: storageHooks.fetch,
     addEventListener(name, listener) {
       lifetime[name] = listener;
     },
@@ -533,5 +538,102 @@ test("a matching ACK or revocation clears every ID block and the plan; a stale A
     s.message({ type, client, ackId: "B" });
     await drain();
     for (const k of Object.keys(keys)) assert.equal(x.storage[k], undefined);
+  }
+});
+
+function updateFixture(version = "1.0.0") {
+  const filename = "background-" + version + ".js";
+  const files = {
+    "manifest.json": JSON.stringify({ ...manifest, version, background: { service_worker: filename } }),
+    [filename]: "/* bundled replacement */",
+  };
+  const hash = (name) => createHash("sha256").update(files[name]).digest("hex");
+  const connectorUpdate = { version, manifest: hash("manifest.json"), worker: hash(filename) };
+  const fetch = async (url, options) => {
+    assert.equal(options.cache, "no-store");
+    assert(url.startsWith("chrome-extension://test/"));
+    const body = files[new URL(url).pathname.slice(1)];
+    return new Response(body, { status: body ? 200 : 404 });
+  };
+  return { connectorUpdate, fetch, files };
+}
+async function settleUpdate(done) {
+  const deadline = Date.now() + 2500;
+  while (!done() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
+}
+test("a ready paired worker reloads automatically from a verified newer local build", async () => {
+  const { connectorUpdate, fetch } = updateFixture();
+  const x = mock({ pair }, false, { fetch });
+  await drain();
+  const s = x.sockets[0];
+  s.open();
+  s.message({ type: "ready", paused: true, client, connectorUpdate });
+  await settleUpdate(() => x.steps.length || s.sent.length > 1);
+  assert.deepEqual(x.steps, ["reload"]);
+  assert.deepEqual(x.storage.pair, pair);
+  assert.deepEqual(x.tabs, []);
+});
+
+test("a failed reload cannot loop across reconnects or worker restarts", async () => {
+  const { connectorUpdate, fetch } = updateFixture();
+  const storage = { pair };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const x = mock(storage, false, { fetch });
+    await drain();
+    const s = x.sockets[0];
+    s.open();
+    s.message({ type: "ready", client, connectorUpdate });
+    await settleUpdate(() => x.steps.length || s.sent.length > 1);
+    assert.deepEqual(x.steps, attempt ? [] : ["reload"]);
+    if (attempt) assert.equal(s.sent.at(-1).type, "snapshot");
+    Object.assign(storage, structuredClone(x.storage));
+  }
+});
+
+test("a partial import is resumed before reload, which waits for the matching receipt", async () => {
+  const { connectorUpdate, fetch } = updateFixture();
+  const plan = { id: "incomplete", from: [], target: [], bindings: {} };
+  const journal = { plan, current: [], done: 0, bindings: {} };
+  const x = mock({ pair, journal }, false, { fetch });
+  await drain();
+  const s = x.sockets[0];
+  s.open();
+  s.message({ type: "ready", client, planId: plan.id, connectorUpdate });
+  await drain();
+  assert.equal(s.sent.at(-1).type, "ack");
+  s.message({ type: "scan", client, connectorUpdate });
+  s.message({ type: "acked", client, ackId: "stale", connectorUpdate });
+  await drain();
+  assert.deepEqual(x.steps, []);
+  assert.equal(x.storage.journal.plan.id, plan.id);
+  s.message({ type: "acked", client, ackId: plan.id, connectorUpdate });
+  await settleUpdate(() => x.steps.length);
+  assert.deepEqual(x.steps, ["reload"]);
+  assert.equal(x.storage.journal, undefined);
+});
+
+test("invalid or stale builds, a denied read, and browser imports keep the current worker", async () => {
+  for (const kind of ["0.6.0", manifest.version, "1.2/3", "manifest", "worker", "read", "busy"]) {
+    const { connectorUpdate, fetch, files } = updateFixture(/^[0-9]/.test(kind) ? kind : "1.0.0");
+    if (kind === "manifest") files["manifest.json"] += " ";
+    if (kind === "worker") delete files["background-1.0.0.js"];
+    const x = mock({ pair }, false, {
+      fetch:
+        kind === "read"
+          ? async () => {
+              throw Error();
+            }
+          : fetch,
+    });
+    await drain();
+    const s = x.sockets[0];
+    s.open();
+    if (kind === "busy") x.bookmarks.onImportBegan.trigger();
+    s.message({ type: "ready", client, connectorUpdate });
+    if (kind === "busy") await drain();
+    else await settleUpdate(() => x.steps.length || s.sent.length > 1);
+    assert.deepEqual(x.steps, [], kind);
+    assert.deepEqual(x.storage.pair, pair);
+    if (kind !== "busy") assert.equal(s.sent.at(-1).type, "snapshot");
   }
 });

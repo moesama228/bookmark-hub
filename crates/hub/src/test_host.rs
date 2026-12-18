@@ -16,6 +16,14 @@ async fn main() -> anyhow::Result<()> {
     let port: u16 = env::var("BOOKMARK_TEST_PORT")?.parse()?;
     anyhow::ensure!(key.len() >= 24 && db.ends_with(".test.sqlite") && port != hub::PORT);
     let hub = Hub::open(db)?;
+    if let Ok(dir) = env::var("BOOKMARK_TEST_CONNECTOR")
+        && !dir.is_empty()
+    {
+        hub.offer_connector(
+            std::path::Path::new(&dir),
+            &env::var("BOOKMARK_TEST_VERSION")?,
+        )?;
+    }
     let mut changes = hub.changes()?;
     tokio::spawn(async move {
         while changes.changed().await.is_ok() {

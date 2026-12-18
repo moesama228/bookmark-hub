@@ -8,7 +8,7 @@ import { spawn, execFileSync } from "node:child_process";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import sharp from "sharp";
 const cycles = Number(process.env.BOOKMARK_WINDOW_CYCLES ?? 8);
 assert(Number.isSafeInteger(cycles) && cycles > 0 && cycles <= 300);
@@ -25,7 +25,8 @@ const tree = [1, 2].map((n) => ({
 function socket(auth, all, root = scope, emptyTarget = false, connectorVersion = version) {
   const ws = new WebSocket("ws://" + endpoint + "/v1/sync", { headers: { Origin: source } });
   all.push(ws);
-  let snapshots = 0;
+  let snapshots = 0,
+    offer;
   let observed = emptyTarget ? [] : tree,
     plan;
   const send = () => {
@@ -35,6 +36,7 @@ function socket(auth, all, root = scope, emptyTarget = false, connectorVersion =
   ws.onopen = () => ws.send(JSON.stringify({ ...auth, protocol: 1, root, connectorVersion }));
   ws.onmessage = (e) => {
     const data = JSON.parse(e.data);
+    if (data.type === "ready") offer = data.connectorUpdate;
     if (!plan && (data.type === "ready" || data.type === "scan")) send();
     if (emptyTarget && data.type === "plan") {
       plan = data.plan;
@@ -58,6 +60,7 @@ function socket(auth, all, root = scope, emptyTarget = false, connectorVersion =
   return {
     ws,
     count: () => snapshots,
+    offer: () => offer,
     finish() {
       assert(plan);
       observed = tree;
@@ -316,6 +319,15 @@ export async function exercise(test) {
     const client = socket(auth, app.sockets, scope, false, "0.6.0");
     const status = async () => (await action("status")).clients[0]?.status;
     await waitFor(async () => (await status()) === "pending");
+    const sha = async (file) =>
+      createHash("sha256")
+        .update(await readFile(fixed + "/" + file))
+        .digest("hex");
+    assert.deepEqual(client.offer(), {
+      version,
+      manifest: await sha("manifest.json"),
+      worker: await sha("background-" + version + ".js"),
+    });
     await delay(100);
     assert.equal((await win()).reads, hidden.reads, "hidden window should not read status");
     await menu("Chrome");

@@ -106,6 +106,43 @@ enum Input {
     },
 }
 
+#[derive(Serialize)]
+pub(super) struct ConnectorUpdate {
+    version: String,
+    manifest: String,
+    worker: String,
+}
+
+fn components(version: &str) -> Option<[u16; 3]> {
+    version
+        .split('.')
+        .map(str::parse)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?
+        .try_into()
+        .ok()
+}
+
+impl Hub {
+    /// Set once, after the desktop has published its validated connector,
+    /// before accepting any sockets. Never persist offers in user data.
+    pub fn offer_connector(&self, directory: &Path, version: &str) -> Result<()> {
+        ensure!(components(version).is_some(), "invalid connector version");
+        let digest = |file: &str| -> Result<String> {
+            let bytes = std::fs::read(directory.join(file))?;
+            ensure!(!bytes.is_empty(), "empty connector resource");
+            Ok(format!("{:x}", Sha256::digest(bytes)))
+        };
+        let update = ConnectorUpdate {
+            version: version.to_owned(),
+            manifest: digest("manifest.json")?,
+            worker: digest(&format!("background-{version}.js"))?,
+        };
+        self.lock()?.connector = Some(update);
+        Ok(())
+    }
+}
+
 impl Core {
     fn connect(&mut self, hello: Hello, session: Uuid) -> Result<watch::Receiver<u64>> {
         ensure!(hello.protocol == 1, "protocol");
@@ -143,10 +180,24 @@ impl Core {
     }
     fn info(&self, id: Uuid, session: Uuid, kind: &str) -> Result<Value> {
         let c = self.check(id, session)?;
-        Ok(
-            json!({"type":kind,"paused":self.state.paused || !self.state.ready_to_write(),"client":c.summary(true,self.state.paused,self.state.revision),
-            "planId":c.plan.as_ref().map(|p|p.id),"revision":self.state.revision}),
-        )
+        let mut reply = json!({
+            "type":kind,"paused":self.state.paused || !self.state.ready_to_write(),
+            "client":c.summary(true,self.state.paused,self.state.revision),
+            "planId":c.plan.as_ref().map(|p|p.id),"revision":self.state.revision
+        });
+        if matches!(kind, "ready" | "scan" | "state" | "acked")
+            && self.state.seed.is_none()
+            && c.plan.is_none()
+            && !c.detaching
+            && c.issue.is_none()
+            && c.verification_error.is_none()
+            && let Some(update) = &self.connector
+            && let Some(current) = c.connector_version.as_deref().and_then(components)
+            && components(&update.version).is_some_and(|next| next > current)
+        {
+            reply["connectorUpdate"] = json!(update);
+        }
+        Ok(reply)
     }
     fn receive(&mut self, id: Uuid, session: Uuid, input: Input) -> Result<Value> {
         self.check(id, session)?;
@@ -747,6 +798,51 @@ mod activity_tests {
         assert!(c.state.clients.iter().all(|x| x.plan.is_none()));
         assert_eq!(c.state.tree[0].title, "first");
         assert_eq!(c.state.seed, Some(source));
+    }
+    #[test]
+    fn update_only_offered_to_idle_older_workers_after_publication() {
+        let (hub, a, b, _) = setup();
+        let mut c = hub.lock().unwrap();
+        c.state.clients[0].connector_version = Some("0.7.9".into());
+        assert!(c.info(a, a, "ready").unwrap()["connectorUpdate"].is_null());
+        drop(c);
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("manifest.json"), b"{}").unwrap();
+        assert!(hub.offer_connector(dir.path(), "0.7.10").is_err());
+        std::fs::write(dir.path().join("background-0.7.10.js"), b"abc").unwrap();
+        hub.offer_connector(dir.path(), "0.7.10").unwrap();
+        let mut c = hub.lock().unwrap();
+        let offer = |c: &Core, kind| c.info(a, a, kind).unwrap()["connectorUpdate"].clone();
+        let update = offer(&c, "ready");
+        assert_eq!(update["version"], "0.7.10");
+        assert_eq!(
+            update["worker"],
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            update["manifest"],
+            "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+        );
+        assert!(offer(&c, "pong").is_null());
+        c.state.paused = true;
+        assert_eq!(offer(&c, "ready"), update);
+        c.state.seed = Some(b);
+        assert!(offer(&c, "scan").is_null());
+        c.state.seed = None;
+        c.state.paused = false;
+        for version in [None, Some("0.7.10"), Some("0.8.0"), Some("invalid")] {
+            c.state.clients[0].connector_version = version.map(str::to_owned);
+            assert!(offer(&c, "ready").is_null());
+        }
+        c.state.clients[0].connector_version = Some("0.7.9".into());
+        observe(
+            &mut c,
+            b,
+            vec![add("1", "first"), add("2", "last"), add("3", "next")],
+        );
+        let before = c.state.clients[0].observed.clone().unwrap();
+        assert_eq!(observe(&mut c, a, before)["type"], "plan");
+        assert!(offer(&c, "scan").is_null());
     }
     #[test]
     fn version_is_optional_untrusted_session_metadata_never_persisted() {
