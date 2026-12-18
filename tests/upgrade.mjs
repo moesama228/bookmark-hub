@@ -1,4 +1,4 @@
-// Rehearse an upgrade from a trusted 0.3.1, 0.4.0 or 0.4.1 source tree. Both generations use
+// Rehearse an upgrade from a trusted 0.3.1, 0.4.0, 0.4.1 or 0.5.0 source tree. Both generations use
 // real extension APIs in disposable profiles. Neither service opens the user DB.
 import assert from "node:assert/strict";
 import { copyFile, cp, readFile, writeFile, rename } from "node:fs/promises";
@@ -20,13 +20,13 @@ import {
   results,
   waitFor,
 } from "./harness.mjs";
-assert(process.argv[2], "Supply a trusted 0.3.1, 0.4.0 or 0.4.1 source directory");
+assert(process.argv[2], "Supply a trusted 0.3.1, 0.4.0, 0.4.1 or 0.5.0 source directory");
 assert.notEqual(process.env.BOOKMARK_REAL_BROWSERS, "1");
 assert(process.argv.length === 3 || (process.argv.length === 4 && process.argv[3] === "--reload"));
 const reloadInPlace = process.argv[3] === "--reload";
 const old = path.resolve(process.argv[2]);
 const previous = JSON.parse(await readFile(old + "/package.json", "utf8")).version;
-assert(["0.3.1", "0.4.0", "0.4.1"].includes(previous));
+assert(["0.3.1", "0.4.0", "0.4.1", "0.5.0"].includes(previous));
 const e = await testEnv();
 const binary = e.base + "/test-host";
 const source = e.base + "/source";
@@ -285,7 +285,10 @@ try {
   assert.equal(updated.paused, false);
   assert.deepEqual(await profiles(), paired);
   assert.deepEqual(audit(), original);
-  assert.deepEqual(await e.admin("activity"), logs);
+  assert.deepEqual(
+    await e.admin("activity"),
+    logs.map((row) => ({ ...row, cycle: 1 })),
+  );
   const pagesBeforeEdits = await checkOriginalPages();
   for (const p of pages)
     assert(

@@ -263,8 +263,16 @@ impl Client {
     }
 }
 
+fn first_cycle(c: &u64) -> bool {
+    *c == 0
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct State {
+    #[serde(default, skip_serializing_if = "first_cycle")]
+    pub cycle: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<Uuid>,
     pub tree: Tree,
     pub revision: u64,
     pub paused: bool,
@@ -376,6 +384,9 @@ impl State {
     ) -> Result<Option<Plan>> {
         validate(&raw)?;
         let i = self.index(id)?;
+        if self.seed.is_some() {
+            return self.observe_initial(i, root, raw, now);
+        }
         let rev = self.revision;
         let c = &mut self.clients[i];
         if !c.root.matches(&root) {

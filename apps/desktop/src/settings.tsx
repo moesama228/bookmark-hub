@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Bell, Power, ExternalLink, Moon, ChevronRight, BookOpen } from "lucide-react";
+import { RotateCcw, Bell, Power, ExternalLink, Moon, ChevronRight, BookOpen } from "lucide-react";
 import { errorText, preferences, settingsPanel, type Preferences, type Setting } from "./api";
 import { version } from "../../../package.json";
 import { Spinner, Warning } from "./ui";
@@ -18,7 +18,7 @@ const options = [
     Icon: Bell,
   },
 ] as const;
-export function Settings({ help }: { help: () => void }) {
+export function Settings({ help, reset }: { help: () => void; reset?: () => void }) {
   const [actual, setActual] = useState<Preferences>();
   const [pending, setPending] = useState<Setting>();
   const [error, setError] = useState("");
@@ -130,6 +130,15 @@ export function Settings({ help }: { help: () => void }) {
             <p>从菜单栏重新打开。唤醒 Mac 后自动核对，暂停状态保留。</p>
           </div>
         </div>
+        {reset && (
+          <button className="setting" onClick={reset}>
+            <span className="setting-icon">
+              <RotateCcw />
+            </span>
+            <b>重新设置同步</b>
+            <ChevronRight />
+          </button>
+        )}
         <button className="setting" onClick={help}>
           <span className="setting-icon">
             <BookOpen />

@@ -7,6 +7,10 @@ use sync_engine::{Bindings, Delta, Side, Tree, join, restore};
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Action {
     Status,
+    PreviewReset,
+    Reset {
+        stamp: String,
+    },
     Code,
     CancelCode,
     Pause {
@@ -51,6 +55,9 @@ pub enum Action {
 #[derive(Deserialize, Serialize, Debug, Clone)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Operation {
+    Replace {
+        id: Uuid,
+    },
     Join {
         primary: Option<Uuid>,
         #[serde(default)]
@@ -88,6 +95,7 @@ impl Operation {
                 .map_or("浏览器", |c| c.name.as_str())
         };
         match self {
+            Self::Replace { id } => ("replace", format!("以 {} 为准覆盖其他目录", browser(id))),
             Self::Join { primary, .. } => (
                 "join",
                 primary.as_ref().map_or_else(
@@ -127,7 +135,15 @@ impl Core {
         let s = &self.state;
         let mut sources = vec![];
         let mut output = json!({});
+        ensure!(
+            s.seed.is_none(),
+            "首次覆盖尚未完成，请等待核对或暂停后重新设置同步"
+        );
         let (target, label) = match op {
+            Operation::Replace { id } => (
+                self.replacement(*id, &mut sources, &mut output)?,
+                "覆盖前".into(),
+            ),
             Operation::Join { primary, choices } => {
                 let mut pending: Vec<_> = s.clients.iter().filter(|c| !c.active).collect();
                 ensure!(!pending.is_empty(), "没有待接入的浏览器");
@@ -218,6 +234,10 @@ impl Core {
                         .iter()
                         .all(|c| !c.detaching && c.plan.is_none() && c.issue.is_none()),
                     "请先完成当前同步或处理异常"
+                );
+                ensure!(
+                    !self.store.archived(*snapshot)?,
+                    "这是重新设置同步前的中心版本，不能应用到当前目录"
                 );
                 let (original, source) = self.store.load(*snapshot)?;
                 ensure!(
@@ -319,6 +339,8 @@ impl Core {
         let mut backups = vec![];
         let mut log = Batch::default();
         match action {
+            Action::PreviewReset => return self.reset_preview(),
+            Action::Reset { stamp } => return self.reset(&stamp),
             Action::Status => {
                 let s = &self.state;
                 let folders = s.tree.iter().filter(|n| n.folder()).count();
@@ -328,11 +350,12 @@ impl Core {
                     .map(|c| c.summary(self.online.contains_key(&c.id), s.paused, s.revision))
                     .collect();
                 return Ok(
-                    json!({"revision":s.revision,"activityVersion":self.store.0.total_changes(),"paused":s.paused,"clients":clients,
+                    json!({"cycle":s.cycle+1,"initialSource":s.seed,"revision":s.revision,"activityVersion":self.store.0.total_changes(),"paused":s.paused,"clients":clients,
                     "folders":folders,"bookmarks":s.tree.len()-folders,"code":self.code.as_ref().filter(|x|x.expires>now && x.attempts<5)}),
                 );
             }
             Action::Code => {
+                ensure!(self.state.seed.is_none(), "首次覆盖期间不能添加浏览器");
                 self.code = Some(Code {
                     code: format!("{:06}", rand::random_range(0..1_000_000u32)),
                     expires: now + 300_000,
@@ -348,12 +371,10 @@ impl Core {
             }
             Action::Pause { paused } => {
                 draft = self.state.clone();
-                if !paused && draft.paused {
+                if paused != draft.paused {
                     for c in &mut draft.clients {
                         c.fresh = false;
                     }
-                }
-                if paused != draft.paused {
                     let (kind, title) = if paused {
                         ("pause", "暂停同步")
                     } else {
@@ -413,6 +434,10 @@ impl Core {
                 return Ok(Value::Null);
             }
             Action::Unpair { id } => {
+                ensure!(
+                    self.state.seed.is_none(),
+                    "首次覆盖期间请暂停后重新设置同步"
+                );
                 draft = self.state.clone();
                 let i = draft.index(id)?;
                 let c = &draft.clients[i];
@@ -490,6 +515,9 @@ impl Core {
                 );
                 let (kind, title) = operation.description(&draft);
                 let single = matches!(operation, Operation::RestoreBrowser { .. });
+                if let Operation::Replace { id } = &operation {
+                    draft.seed = Some(*id);
+                }
                 let next = !single && (draft.tree != prepared.target || draft.revision == 0);
                 let mut event = Event::new(
                     now,
@@ -587,7 +615,9 @@ impl Core {
                             draft.revision,
                             tree.clone(),
                             &prepared.target,
-                            if c.active {
+                            if draft.seed.is_some() {
+                                "首次覆盖前"
+                            } else if c.active {
                                 "处理前"
                             } else {
                                 "首次合并前"
@@ -604,6 +634,9 @@ impl Core {
             }
         }
         self.persist(draft, &backups, log)?;
+        if self.state.seed.is_some() {
+            self.code = None;
+        }
         let ids: HashSet<_> = self.state.clients.iter().map(|c| c.id).collect();
         self.online.retain(|id, _| ids.contains(id));
         self.signal();

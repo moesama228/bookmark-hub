@@ -16,7 +16,7 @@ async function request(op: Operation): Promise<Plan> {
     const preview = await control<Preview>("preview", { operation: op });
     return { phase: "ready", preview };
   } catch (e) {
-    if (op.kind !== "restoreBrowser") throw e;
+    if (op.kind !== "restoreBrowser" && !(op.kind === "restore" && op.node === undefined)) throw e;
     const original = await control<Tree>("inspect", { snapshot: op.snapshot });
     const readOnly = errorText(e).replace(/[。.]$/, "") + "。当前仅查看备份，不会写入任何浏览器。";
     return { phase: "view", inspection: { original, readOnly } };

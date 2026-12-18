@@ -10,6 +10,7 @@ import { browsers } from "./presentation";
 import { Settings } from "./settings";
 import { Spinner, Warning } from "./ui";
 import { Pairing } from "./pairing";
+import { ResetSync } from "./resetSync";
 import { Review } from "./review";
 import { ActivityPage } from "./activity";
 import { HistoryPage } from "./history";
@@ -19,6 +20,7 @@ import { Help } from "./help";
 import "./style.css";
 
 type Dialog =
+  | { kind: "reset" }
   | { kind: "pair"; browser?: BrowserName }
   | { kind: "help" }
   | { kind: "details"; id: string }
@@ -142,7 +144,14 @@ function App() {
           </Warning>
         )}
         {page === "settings" ? (
-          <Settings help={() => setDialog({ kind: "help" })} />
+          <Settings
+            reset={
+              data && (data.clients.length || data.revision)
+                ? () => setDialog({ kind: "reset" })
+                : undefined
+            }
+            help={() => setDialog({ kind: "help" })}
+          />
         ) : failed ? (
           <div className="empty">
             <Warning>{failed}</Warning>
@@ -194,7 +203,21 @@ function App() {
           close={dismissPairing}
         />
       )}
-      {current && <Details c={current} close={close} preview={preview} run={run} />}
+      {data && dialog?.kind === "reset" && (
+        <ResetSync
+          data={data}
+          close={close}
+          run={run}
+          done={() => {
+            close();
+            setPage("home");
+            toast("已备份并解除配对，浏览器书签保持原样");
+          }}
+        />
+      )}
+      {current && (
+        <Details locked={!!data?.initialSource} c={current} close={close} preview={preview} run={run} />
+      )}
       {data && dialog?.kind === "preview" && (
         <Review
           data={data}

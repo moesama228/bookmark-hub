@@ -1042,3 +1042,222 @@ fn menu_reports_only_actionable_incidents_and_keeps_their_identity() {
         blocked.clients[0].incident
     );
 }
+
+fn waiting(core: &mut Core, name: &str, tree: Tree) -> Uuid {
+    let mut c = Client::new(name.into(), root(), "token".into());
+    c.observed = Some(tree);
+    c.fresh = true;
+    c.connector_version = Some("0.6.0".into());
+    let id = c.id;
+    core.online.insert(id, Uuid::new_v4());
+    core.state.clients.push(c);
+    id
+}
+
+fn request(c: &mut Core, value: Value) -> Result<Value> {
+    c.action(serde_json::from_value(value)?)
+}
+
+#[test]
+fn replace_requires_fresh_nonempty_source_and_exact_preview_then_backs_up_all() {
+    let hub = Hub::open(":memory:").unwrap();
+    let mut c = hub.lock().unwrap();
+    let edge = waiting(&mut c, "Edge", vec![]);
+    let chrome = waiting(&mut c, "Chrome", rows(3));
+    let op = json!({"kind":"replace","id":edge});
+    let preview = json!({"type":"preview","operation":op});
+    assert!(request(&mut c, preview.clone()).is_err());
+    c.state.clients[0].observed = Some(rows(2));
+    c.state.clients[1].connector_version = Some("0.5.0".into());
+    assert!(request(&mut c, preview.clone()).is_err());
+    c.state.clients[1].connector_version = Some("0.6.1".into());
+    let p = request(&mut c, preview.clone()).unwrap();
+    assert_eq!(p["target"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        p["changes"][1]["delta"]["removed"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let apply = json!({"type":"apply","operation":op,"stamp":p["stamp"]});
+    c.state.clients[1].observed = Some(rows(4));
+    assert!(request(&mut c, apply.clone()).is_err());
+    c.state.clients[1].observed = Some(rows(3));
+    c.online.remove(&chrome);
+    assert!(request(&mut c, preview.clone()).is_err());
+    c.online.insert(chrome, Uuid::new_v4());
+    assert!(request(&mut c, apply).is_err());
+    let p = request(&mut c, preview.clone()).unwrap();
+    request(
+        &mut c,
+        json!({"type":"apply","operation":op,"stamp":p["stamp"]}),
+    )
+    .unwrap();
+    assert_eq!(c.store.history().unwrap().as_array().unwrap().len(), 2);
+    assert!(request(&mut c, preview).is_err());
+    assert_eq!(c.state.tree.len(), 2);
+    scan(&mut c.state, chrome, rows(3), 10);
+    assert!(c.state.clients[1].plan.is_none());
+    scan(&mut c.state, edge, rows(1), 11);
+    assert!(c.state.clients[0].issue.is_some());
+    scan(&mut c.state, chrome, rows(3), 12);
+    assert!(c.state.clients.iter().all(|c| c.plan.is_none()));
+    assert_eq!(c.state.tree.len(), 2);
+}
+
+#[test]
+fn reset_archives_history_and_revokes_all_sessions_without_propagating_deletes() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("bookmarks.sqlite");
+    let hub = Hub::open(&path).unwrap();
+    let mut c = hub.lock().unwrap();
+    let (state, id, _) = configured(2);
+    c.online.insert(id, Uuid::new_v4());
+    c.save(state, &[]).unwrap();
+    c.action(Action::Code).unwrap();
+    assert!(request(&mut c, json!({"type":"previewReset"})).is_err());
+    c.action(Action::Pause { paused: true }).unwrap();
+    scan(&mut c.state, id, rows(2), 2);
+    let p = request(&mut c, json!({"type":"previewReset"})).unwrap();
+    let reset = json!({"type":"reset","stamp":p["stamp"]});
+    let mut paused = c.state.clone();
+    scan(&mut paused, id, rows(3), 3);
+    c.save(paused, &[]).unwrap();
+    assert!(request(&mut c, reset).is_err());
+    let p = request(&mut c, json!({"type":"previewReset"})).unwrap();
+    request(&mut c, json!({"type":"reset","stamp":p["stamp"]})).unwrap();
+    assert!(c.online.is_empty() && c.code.is_none() && c.state.clients.is_empty());
+    assert!(c.state.tree.is_empty() && c.state.tombstones.is_empty());
+    assert_eq!(c.state.revision, 0);
+    drop(c);
+    drop(hub);
+    let hub = Hub::open(&path).unwrap();
+    let mut c = hub.lock().unwrap();
+    let h = c.store.history().unwrap();
+    assert_eq!(h.as_array().unwrap().len(), 2);
+    assert!(h.as_array().unwrap().iter().all(|row| row["cycle"] == 1));
+    assert_eq!(
+        c.store
+            .snapshot(h[0]["id"].as_u64().unwrap())
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(c.action(Action::Status).unwrap()["cycle"], 2);
+    assert_eq!(c.action(Action::Recent).unwrap()[0]["kind"], "reset");
+    let path = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|f| f.to_string_lossy().contains("before-reset"))
+        .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
+    }
+    let copy =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let data: String = copy
+        .query_row("SELECT data FROM state WHERE id=1", [], |r| r.get(0))
+        .unwrap();
+    let saved: State = serde_json::from_str(&data).unwrap();
+    assert!(saved.paused && saved.cycle == 0);
+    assert_eq!(saved.clients[0].id, id);
+    assert_eq!(saved.clients[0].observed, Some(rows(3)));
+    assert_eq!(saved.tree.len(), 2);
+}
+
+fn begin_replacement(c: &mut Core) -> (Uuid, Uuid) {
+    let edge = waiting(c, "Edge", rows(3));
+    let chrome = waiting(c, "Chrome", rows(2));
+    let op = json!({"kind":"replace","id":edge});
+    let p = request(c, json!({"type":"preview","operation":op})).unwrap();
+    request(c, json!({"type":"apply","operation":op,"stamp":p["stamp"]})).unwrap();
+    (edge, chrome)
+}
+
+#[test]
+fn replacement_retry_checks_the_frozen_baseline_not_the_latest_failed_read() {
+    let hub = Hub::open(":memory:").unwrap();
+    let mut c = hub.lock().unwrap();
+    let (edge, chrome) = begin_replacement(&mut c);
+    let source = &mut c.state.clients[0];
+    source.hold("write", "读取中断");
+    source.observed = Some(rows(4));
+    request(&mut c, json!({"type":"retry","id":edge})).unwrap();
+    scan(&mut c.state, edge, rows(4), 3);
+    scan(&mut c.state, chrome, rows(2), 4);
+    scan(&mut c.state, chrome, rows(2), 5);
+    assert!(c.state.clients[0].issue.is_some());
+    assert!(c.state.clients.iter().all(|c| c.plan.is_none()));
+    assert_eq!(c.state.tree.len(), 3);
+}
+
+#[test]
+fn interrupted_replacement_allows_reset_with_offline_cached_copy_and_no_new_writes() {
+    let hub = Hub::open(":memory:").unwrap();
+    let mut c = hub.lock().unwrap();
+    let (edge, chrome) = begin_replacement(&mut c);
+    scan(&mut c.state, edge, rows(3), 1);
+    scan(&mut c.state, chrome, rows(2), 2);
+    assert!(c.state.clients[1].plan.is_none());
+    scan(&mut c.state, chrome, rows(2), 3);
+    assert!(c.state.clients[1].plan.is_some());
+    c.online.remove(&chrome);
+    c.action(Action::Pause { paused: true }).unwrap();
+    scan(&mut c.state, edge, rows(3), 4);
+    let p = c.reset_preview().unwrap();
+    assert_eq!(p["clients"][1]["cached"], true);
+    c.reset(p["stamp"].as_str().unwrap()).unwrap();
+    let h = c.store.history().unwrap();
+    assert!(
+        h.as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["source"]["cached"] == true)
+    );
+    assert_eq!(
+        h.as_array()
+            .unwrap()
+            .iter()
+            .filter(|v| v["source"]["original"] == true)
+            .count(),
+        2
+    );
+    assert!(c.state.seed.is_none() && c.state.clients.is_empty());
+}
+
+#[test]
+fn rejected_backup_insert_does_not_start_a_replacement_or_revoke_pairings() {
+    let hub = Hub::open(":memory:").unwrap();
+    let mut c = hub.lock().unwrap();
+    let edge = waiting(&mut c, "Edge", rows(3));
+    let chrome = waiting(&mut c, "Chrome", rows(2));
+    c.store.0.execute_batch("CREATE TRIGGER fail_backup BEFORE INSERT ON history BEGIN SELECT RAISE(ABORT, 'storage unavailable'); END;").unwrap();
+    let op = json!({"kind":"replace","id":edge});
+    let p = request(&mut c, json!({"type":"preview","operation":op})).unwrap();
+    assert!(
+        request(
+            &mut c,
+            json!({"type":"apply","operation":op,"stamp":p["stamp"]})
+        )
+        .is_err()
+    );
+    assert!(c.state.seed.is_none() && c.state.tree.is_empty());
+    c.action(Action::Pause { paused: true }).unwrap();
+    scan(&mut c.state, edge, rows(3), 4);
+    scan(&mut c.state, chrome, rows(2), 5);
+    let plan = c.reset_preview().unwrap();
+    assert!(c.reset(plan["stamp"].as_str().unwrap()).is_err());
+    assert_eq!(c.state.clients.len(), 2);
+    assert_eq!(c.online.len(), 2);
+    assert!(
+        c.state.paused
+            && c.state
+                .clients
+                .iter()
+                .all(|c| !c.active && c.plan.is_none())
+    );
+}

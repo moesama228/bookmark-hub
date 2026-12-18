@@ -41,6 +41,7 @@ function Row({ entry, select, query }: { entry: Activity; select: () => void; qu
             )}
           </span>
           <small>
+            {entry.cycle && "第 " + entry.cycle + " 轮 · "}
             {entry.source} · {when(entry.time)}
           </small>
           {entry.hit && <Match hit={entry.hit} query={query} />}

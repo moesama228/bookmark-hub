@@ -7,11 +7,13 @@ import { errorText, when } from "./api";
 import { BrowserIcon, Modal, Warning } from "./ui";
 import { ConnectorManager } from "./pairing";
 export function Details({
+  locked,
   c,
   close,
   preview,
   run,
 }: {
+  locked: boolean;
   c: Client;
   close: () => void;
   preview: (op: Operation) => void;
@@ -47,10 +49,12 @@ export function Details({
           </>
         ) : (
           <>
-            <button className="text red push" disabled={busy} onClick={() => setForget(true)}>
-              <Unplug />
-              解除配对
-            </button>
+            {!locked && (
+              <button className="text red push" disabled={busy} onClick={() => setForget(true)}>
+                <Unplug />
+                解除配对
+              </button>
+            )}
             {c.online &&
               c.status !== "paused" &&
               (c.verifyFailed || c.fresh === false) &&
@@ -65,7 +69,7 @@ export function Details({
                 重试
               </button>
             )}
-            {canReview(c) ? (
+            {!locked && canReview(c) ? (
               <button
                 disabled={busy}
                 className="primary"

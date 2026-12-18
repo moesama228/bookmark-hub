@@ -1,5 +1,5 @@
 import { build } from "./build.mjs";
-import { identity, root, results, waitFor } from "../harness.mjs";
+import { identity, root, results, waitFor, version } from "../harness.mjs";
 import assert from "node:assert/strict";
 import { copyFile, mkdtemp, rm, mkdir, rmdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -30,7 +30,7 @@ function socket(auth, all, root = scope) {
     snapshots++;
     ws.send(JSON.stringify({ type: "snapshot", root, tree }));
   };
-  ws.onopen = () => ws.send(JSON.stringify({ ...auth, protocol: 1, root }));
+  ws.onopen = () => ws.send(JSON.stringify({ ...auth, protocol: 1, root, connectorVersion: version }));
   ws.onmessage = (e) => {
     const data = JSON.parse(e.data);
     if (data.type === "ready" || data.type === "scan") send();
@@ -429,29 +429,32 @@ export async function exercise(test) {
     // Each socket already holds the original two synthetic links, so the
     // active center remains at v1 and does not require any emulated writes.
     const names = ["Edge", "Chrome", "Ego Lite"];
-    for (const [index, name] of names.entries()) {
-      const root =
-        index === 1
-          ? { ...scope, title: "书签栏", syncing: true }
-          : {
-              id: "2",
-              title: "阅读清单",
-              path: (index === 0 ? "收藏夹栏" : "书签栏") + " / 阅读清单",
-              syncing: index === 0,
-              folderType: null,
-            };
-      const { code } = await action("code");
-      const pair = await fetch("http://" + endpoint + "/v1/pair", {
-        method: "POST",
-        headers: { origin: source, "content-type": "application/json" },
-        body: JSON.stringify({ name, root, code, protocol: 1 }),
-      });
-      assert.equal(pair.status, 200);
-      socket(await pair.json(), app.sockets, root);
-      await waitFor(async () =>
-        (await action("status")).clients.some((c) => c.name === name && c.status === "pending"),
-      );
+    async function pairBrowsers() {
+      for (const [index, name] of names.entries()) {
+        const root =
+          index === 1
+            ? { ...scope, title: "书签栏", syncing: true }
+            : {
+                id: "2",
+                title: "阅读清单",
+                path: (index === 0 ? "收藏夹栏" : "书签栏") + " / 阅读清单",
+                syncing: index === 0,
+                folderType: null,
+              };
+        const { code } = await action("code");
+        const pair = await fetch("http://" + endpoint + "/v1/pair", {
+          method: "POST",
+          headers: { origin: source, "content-type": "application/json" },
+          body: JSON.stringify({ name, root, code, protocol: 1 }),
+        });
+        assert.equal(pair.status, 200);
+        socket(await pair.json(), app.sockets, root);
+        await waitFor(async () =>
+          (await action("status")).clients.some((c) => c.name === name && c.status === "pending"),
+        );
+      }
     }
+    await pairBrowsers();
     await expect((d) => d.text.includes("准备合并书签"));
     await app.click(".summary .primary");
     await expect((d) => d.title === "预览合并" && d.text.includes("只看变化"));
@@ -498,6 +501,43 @@ export async function exercise(test) {
     console.log(
       "Three native browser rows, mixed scope confirmation, system selection and retained filters passed",
     );
+    await app.menu("settings");
+    await expect((d) => d.page === "设置" && d.text.includes("重新设置同步"));
+    assert(
+      await app.ui(
+        '[...document.querySelectorAll("button.setting")].find(b=>b.innerText.includes("重新设置同步")).click(),true',
+      ),
+    );
+    await expect((d) => d.title === "重新设置同步");
+    await app.click(".modal-actions .primary");
+    await expect((d) => d.text.includes("确认清空中心库"));
+    assert(await app.ui('document.querySelector(".modal-actions .primary").disabled'));
+    await capture("reset");
+    await app.click("dialog .risk input");
+    await app.click(".modal-actions .primary");
+    await waitFor(async () => (await action("status")).cycle === 2);
+    await expect((d) => d.page === "同步概览" && !d.title);
+    await pairBrowsers();
+    await expect((d) => d.text.includes("准备合并书签"));
+    await app.click(".summary .primary");
+    await expect((d) => d.title === "预览合并" && d.text.includes("以一个浏览器为准"));
+    await app.click(".strategy button:last-child");
+    await expect((d) => d.title === "预览覆盖" && d.text.includes("确认用 Edge"));
+    assert(await app.ui('document.querySelector(".modal-actions .primary").disabled'));
+    await capture("replace");
+    await app.click("dialog .risk input");
+    await app.click(".modal-actions .primary");
+    await waitFor(async () => {
+      const s = await action("status");
+      return (
+        !s.initialSource &&
+        s.revision === 1 &&
+        s.clients.length === 3 &&
+        s.clients.every((c) => c.status === "synced")
+      );
+    });
+    assert.equal((await action("history")).filter((item) => item.cycle === 2).length, 3);
+    console.log("WebKit reset, re-pair and read-only source verification passed");
     console.log(
       "Silent paired launch, notification deduplication, click and cleanup passed",
       report.restart,

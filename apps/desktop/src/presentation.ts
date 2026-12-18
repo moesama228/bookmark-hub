@@ -84,7 +84,9 @@ export function overview(data: Status) {
           ? "请先打开 " + unready.name + "，重新连接后再预览。"
           : busy || unready
             ? "正在读取目录，请等核对完成再预览。"
-            : "确认合并前，新连接的浏览器保持只读。",
+            : data.revision
+              ? "确认合并前，新连接的浏览器保持只读。"
+              : "预览中可合并书签，或以一个浏览器为准覆盖其他目录。",
     } as const;
   }
   if (!clients.length)

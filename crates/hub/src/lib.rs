@@ -2,6 +2,7 @@ mod activity;
 mod admin;
 use activity::{Batch, Event, Receipt};
 mod model;
+mod setup;
 mod store;
 mod wire;
 
@@ -127,6 +128,7 @@ impl Core {
         self.tick.send_modify(|n| *n = n.wrapping_add(1));
     }
     fn pair(&mut self, request: wire::Pair) -> Result<Value> {
+        ensure!(self.state.seed.is_none(), "首次覆盖期间不能添加浏览器");
         let valid = self
             .code
             .as_mut()

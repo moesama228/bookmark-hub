@@ -191,6 +191,9 @@ try {
   await ui.setViewportSize({ width: 806, height: 620 });
   await ui.emulateMedia({ colorScheme: "light" });
   await click("确认同步删除");
+  // A click can finish before the asynchronous apply has committed. The
+  // previous hold remains valid until that request succeeds.
+  await ui.locator("dialog").waitFor({ state: "hidden" });
   status = await env.sync(3, status.revision + 1);
   assert(!JSON.stringify(await consistent(pages)).includes("工作"));
   await click("备份与恢复");

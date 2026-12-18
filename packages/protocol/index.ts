@@ -20,7 +20,16 @@ export type Plan = {
 };
 export type Issue = {
   kind:
-    "conflict" | "bulk" | "root" | "delete" | "outside" | "return" | "write" | "unknown" | "interrupted";
+    | "conflict"
+    | "bulk"
+    | "root"
+    | "delete"
+    | "outside"
+    | "return"
+    | "write"
+    | "initial"
+    | "unknown"
+    | "interrupted";
   message: string;
   conflicts: { id: string; kind: string }[];
 };
@@ -44,6 +53,8 @@ export type Client = {
 };
 export type Code = { code: string; expires: number };
 export type Status = {
+  initialSource?: string | null;
+  cycle?: number;
   activityVersion: number;
   revision: number;
   paused: boolean;
@@ -53,6 +64,7 @@ export type Status = {
   code: Code | null;
 };
 export type Operation =
+  | { kind: "replace"; id: string }
   | { kind: "join"; primary?: string; choices?: Binding }
   | { kind: "restoreBrowser"; snapshot: number; id?: string; source: string }
   | { kind: "restore"; snapshot: number; node?: string; source?: string }
@@ -75,11 +87,13 @@ export type Preview = {
   base?: Tree;
   issue?: Issue;
   changes: { name: BrowserName; id: string; online: boolean; before: Tree; delta: Delta }[];
+  similar?: { name: BrowserName; count: number }[];
   candidates?: { client: BrowserName; incoming: string; matches: string[] }[];
   returned?: string[];
   sources?: { id: string; name: BrowserName; tree: Tree }[];
 };
 export type HistoryItem = {
+  cycle: number;
   id: number;
   time: number;
   revision: number;
@@ -132,6 +146,7 @@ export type Delivery = {
   reason: string;
 };
 export type Activity = {
+  cycle: number;
   incident: string | null;
   steps: number;
   inferred: boolean;
@@ -142,6 +157,8 @@ export type Activity = {
   kind:
     | "edit"
     | "join"
+    | "replace"
+    | "reset"
     | "resolve"
     | "restore"
     | "browser"

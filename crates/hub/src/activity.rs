@@ -13,7 +13,7 @@ pub(crate) struct Batch {
 pub(crate) struct Event {
     time: u64,
     revision: u64,
-    kind: &'static str,
+    pub(crate) kind: &'static str,
     source: String,
     title: String,
     note: String,
@@ -127,7 +127,7 @@ fn insert(db: &Connection, event: &Event) -> Result<()> {
         db.execute("UPDATE delivery SET elapsed=max(0,?1-?2) WHERE entry=?3 AND status IN ('failed','blocked','paired','suspended','unpaired')",
         params![now(),event.time,row])?;
     }
-    db.execute("DELETE FROM activity WHERE id <= (SELECT id FROM activity ORDER BY id DESC LIMIT 1 OFFSET ?)",[LIMIT as u64])?;
+    db.execute("DELETE FROM activity WHERE id > (SELECT coalesce(max(last_event),0) FROM cycles) AND id <= (SELECT id FROM activity ORDER BY id DESC LIMIT 1 OFFSET ?)",[LIMIT as u64])?;
     Ok(())
 }
 pub fn write(db: &Connection, batch: &Batch, now: u64) -> Result<()> {
@@ -194,7 +194,8 @@ impl Store {
             ELSE (SELECT atom FROM json_tree(activity.changes)
               WHERE type='text' AND instr(lower(atom),lower(?1))>0 LIMIT 1) END AS hit
             ,link.incident,link.inferred,
-            (SELECT count(*) FROM activity_link peer WHERE peer.incident=link.incident)
+            (SELECT count(*) FROM activity_link peer WHERE peer.incident=link.incident),
+            (SELECT count(*)+1 FROM cycles WHERE last_event<activity.id)
             FROM activity LEFT JOIN activity_link link ON link.entry=activity.id
             WHERE (?2 IS NULL OR activity.id=?2 OR link.incident=(SELECT incident FROM activity_link WHERE entry=?2))
             AND (?1='' OR instr(lower(title),lower(?1))>0
@@ -219,7 +220,7 @@ impl Store {
                 targets.push(json!({"name":t.get::<_,String>(1)?,"root":t.get::<_,String>(2)?,"status":status,
                     "elapsed":t.get::<_,Option<u64>>(4)?,"reason":t.get::<_,String>(5)?}));
             }
-            out.push(json!({"incident":r.get::<_,Option<String>>(8)?,"inferred":r.get::<_,Option<bool>>(9)?.unwrap_or(false),"steps":r.get::<_,usize>(10)?,"id":id,"time":r.get::<_,u64>(1)?,"revision":r.get::<_,u64>(2)?,"kind":r.get::<_,String>(3)?,
+            out.push(json!({"cycle":r.get::<_,u64>(11)?,"incident":r.get::<_,Option<String>>(8)?,"inferred":r.get::<_,Option<bool>>(9)?.unwrap_or(false),"steps":r.get::<_,usize>(10)?,"id":id,"time":r.get::<_,u64>(1)?,"revision":r.get::<_,u64>(2)?,"kind":r.get::<_,String>(3)?,
               "source":r.get::<_,String>(4)?,"title":r.get::<_,String>(5)?,"note":r.get::<_,String>(6)?,"hit":r.get::<_,Option<String>>(7)?,"results":targets}));
         }
         if related_to.is_some() {

@@ -113,6 +113,11 @@ impl Core {
             c.token_hash == fingerprint(&hello.token) && c.root.matches(&hello.root),
             "identity"
         );
+        ensure!(
+            self.state.seed.is_none()
+                || crate::setup::supports_replacement(hello.connector_version.as_deref()),
+            "请重新加载新版连接器"
+        );
         // An old successful revision must not appear verified while the new
         // session is still reading its disk state.
         self.state.clients[i].fresh = false;
@@ -134,7 +139,7 @@ impl Core {
     fn info(&self, id: Uuid, session: Uuid, kind: &str) -> Result<Value> {
         let c = self.check(id, session)?;
         Ok(
-            json!({"type":kind,"paused":self.state.paused,"client":c.summary(true,self.state.paused,self.state.revision),
+            json!({"type":kind,"paused":self.state.paused || !self.state.ready_to_write(),"client":c.summary(true,self.state.paused,self.state.revision),
             "planId":c.plan.as_ref().map(|p|p.id),"revision":self.state.revision}),
         )
     }
@@ -190,7 +195,11 @@ impl Core {
                 let c = &mut self.state.clients[i];
                 c.fresh = false;
                 c.verification_error.get_or_insert_with(Uuid::new_v4);
-                self.refresh_indicator();
+                if self.state.seed.is_some() {
+                    self.signal();
+                } else {
+                    self.refresh_indicator();
+                }
             } else {
                 self.desktop.send_replace(());
             }
@@ -214,7 +223,8 @@ impl Core {
         };
         let state = &self.state;
         let c = &state.clients[i];
-        c.status(true, state.paused, state.revision) == "synced"
+        state.seed.is_none()
+            && c.status(true, state.paused, state.revision) == "synced"
             && c.verification_error.is_none()
             && c.removed.is_empty()
             && c.outside.is_empty()
@@ -267,6 +277,7 @@ impl Core {
         let mut log = Batch::default();
         let mut observed = false;
         let mut stale = false;
+        let ready = self.state.ready_to_write();
         let mut draft = self.state.clone();
         let c = &mut draft.clients[i];
         let mut backups = vec![];
@@ -294,7 +305,7 @@ impl Core {
                     plan.count = sync_engine::Delta::between(&partial, &plan.target).count();
                 }
                 c.observed = Some(tree);
-                c.fresh = true;
+                c.fresh = !draft.paused;
                 next = "progress";
             }
             Input::Ack {
@@ -324,7 +335,12 @@ impl Core {
                     observed = true;
                     stale = true;
                     c.plan = None;
-                    if c.detaching {
+                    if draft.seed.is_some() {
+                        c.hold(
+                            "initial",
+                            "写入前目录已改变，已停止覆盖。请暂停并重新设置同步。",
+                        );
+                    } else if c.detaching {
                         c.hold(
                             "interrupted",
                             "目录已有变化，未继续还原。请重新查看该备份或解除配对。",
@@ -382,7 +398,35 @@ impl Core {
             }
             Input::Ping => unreachable!(),
         }
-        let changed = self.state.revision != draft.revision;
+        // Re-read the source after the final target acknowledgement. Edits
+        // made during a long write must not be treated as a normal sync.
+        if let Some(source) = draft.seed
+            && ack_id.is_some()
+            && self.state.clients[i].plan.is_some()
+            && draft
+                .clients
+                .iter()
+                .all(|c| c.id == source || (c.plan.is_none() && c.revision == draft.revision))
+        {
+            let source_index = draft.index(source)?;
+            draft.clients[source_index].fresh = false;
+        }
+        if draft.seed.is_some()
+            && !draft.paused
+            && draft.ready_to_write()
+            && draft.clients.iter().all(|c| {
+                c.plan.is_none()
+                    && c.checked > 0
+                    && c.revision == draft.revision
+                    && c.base == draft.tree
+                    && self.online.contains_key(&c.id)
+            })
+        {
+            draft.seed = None;
+        }
+        let changed = self.state.revision != draft.revision
+            || ready != draft.ready_to_write()
+            || draft.seed != self.state.seed;
         if observed {
             // A repeat observation of an unresolved hold is not a second case.
             if let (Some(previous), Some(current)) =
@@ -482,7 +526,14 @@ async fn connection(hub: Hub, mut socket: WebSocket) {
         && c.online.get(&id) == Some(&session)
     {
         c.online.remove(&id);
-        c.refresh_indicator();
+        if c.state.seed.is_some() {
+            if let Ok(i) = c.state.index(id) {
+                c.state.clients[i].fresh = false;
+            }
+            c.signal();
+        } else {
+            c.refresh_indicator();
+        }
     }
 }
 
@@ -554,6 +605,40 @@ mod activity_tests {
             },
         )
         .unwrap()
+    }
+    #[test]
+    fn last_target_ack_requires_a_new_source_read_before_bidirectional_sync() {
+        let (hub, source, target, _) = setup();
+        let mut c = hub.lock().unwrap();
+        c.state.seed = Some(source);
+        let raw = c.state.clients[1].observed.clone().unwrap();
+        let bindings = c.state.clients[1].map.clone();
+        let client = &mut c.state.clients[1];
+        client.observed = Some(vec![]);
+        client.mark(vec![], Default::default(), 0, 0);
+        assert_eq!(observe(&mut c, target, vec![])["type"], "state");
+        assert_eq!(observe(&mut c, target, vec![])["type"], "plan");
+        let pid = c.state.clients[1].plan.as_ref().unwrap().id;
+        c.receive(
+            target,
+            target,
+            Input::Ack {
+                id: pid,
+                tree: raw,
+                bindings,
+            },
+        )
+        .unwrap();
+        assert_eq!(c.state.seed, Some(source));
+        assert!(!c.state.clients[0].fresh);
+        assert_eq!(
+            observe(&mut c, source, vec![add("1", "edited")])["type"],
+            "state"
+        );
+        assert!(c.state.clients[0].issue.is_some());
+        assert!(c.state.clients.iter().all(|x| x.plan.is_none()));
+        assert_eq!(c.state.tree[0].title, "first");
+        assert_eq!(c.state.seed, Some(source));
     }
     #[test]
     fn version_is_optional_untrusted_session_metadata_never_persisted() {

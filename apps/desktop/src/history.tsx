@@ -73,7 +73,7 @@ export function HistoryPage({ data, preview }: { data: Status; preview: (op: Ope
         {tab === "hub"
           ? "可恢复单个书签、目录或整个版本。变更将同步到所有已接入的浏览器。"
           : tab === "original"
-            ? "首次合并前的内容。还原后该浏览器会解除配对，其他端不变。"
+            ? "首次同步前的内容。还原后该浏览器会解除配对，其他端不变。"
             : "重要操作前的内容。还原后该浏览器会解除配对，其他端不变。"}
       </p>
       {error ? (
@@ -88,7 +88,7 @@ export function HistoryPage({ data, preview }: { data: Status; preview: (op: Ope
             {tab === "hub"
               ? "书签发生变化后，这里会保留变更前的版本。"
               : tab === "original"
-                ? "首次确认合并时会分别备份每个浏览器。"
+                ? "首次同步时会分别备份每个浏览器。"
                 : "执行批量变更或恢复时会自动保存。"}
           </p>
         </div>
@@ -126,7 +126,9 @@ export function HistoryPage({ data, preview }: { data: Status; preview: (op: Ope
                 )}
                 <span className="rowtitle">
                   <b>
+                    {(data.cycle ?? 1) > 1 && "第 " + item.cycle + " 轮 · "}
                     {snapshotLabel(item)}
+                    {!item.pinned && item.cycle < (data.cycle ?? 1) && "（只读）"}
                     {item.source?.cached ? "（上次核对）" : ""}
                   </b>
                   <small title={"备份 #" + item.id}>{when(item.time)}</small>

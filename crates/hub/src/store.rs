@@ -13,7 +13,7 @@ impl Store {
         let mut conn = Connection::open(path)?;
         conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        ensure!(version <= 4, "数据库版本过高，请更新应用");
+        ensure!(version <= 5, "数据库版本过高，请更新应用");
         // Take a consistent, independent pre-upgrade copy before adding metadata. Existing
         // history IDs, contents, timestamps and pinned flags remain untouched.
         if (1..4).contains(&version) && path != Path::new(":memory:") {
@@ -21,7 +21,8 @@ impl Store {
             conn.execute("VACUUM INTO ?1", [dest.to_string_lossy().to_string()])?;
         }
         let tx = conn.transaction()?;
-        tx.execute_batch("CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS cycles(last_snapshot INTEGER NOT NULL,last_event INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS history (
             id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, revision INTEGER NOT NULL,
             label TEXT NOT NULL, tree TEXT NOT NULL, delta TEXT NOT NULL, pinned INTEGER NOT NULL
@@ -81,6 +82,30 @@ impl Store {
     pub fn save(&mut self, state: &State, snapshots: &[Snapshot], now: u64) -> Result<()> {
         self.save_logged(state, snapshots, now, &activity::Batch::default())
     }
+    pub fn backup_reset(&self) -> Result<()> {
+        let Some(path) = self.0.path().filter(|s| !s.is_empty()) else {
+            return Ok(());
+        };
+        let dest =
+            Path::new(path).with_extension(format!("before-reset-{}.sqlite", uuid::Uuid::new_v4()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&dest)?;
+        }
+        self.0
+            .execute("VACUUM INTO ?1", [dest.to_string_lossy().to_string()])?;
+        let copy = Connection::open_with_flags(dest, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        ensure!(
+            copy.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))? == "ok",
+            "重置前备份校验失败"
+        );
+        Ok(())
+    }
     pub fn save_logged(
         &mut self,
         state: &State,
@@ -104,17 +129,30 @@ impl Store {
                 )?;
             }
         }
-        if !snapshots.is_empty() {
-            tx.execute("DELETE FROM history WHERE pinned=0 AND id NOT IN
+        let reset = log.event.as_ref().is_some_and(|e| e.kind == "reset");
+        // A v4 application must never resume an unfinished replacement or
+        // silently discard cycle boundaries. Plain upgrades remain compatible.
+        if reset || state.seed.is_some() {
+            tx.execute_batch("PRAGMA user_version=5;")?;
+        }
+        if !snapshots.is_empty() && !reset {
+            tx.execute("DELETE FROM history WHERE id>(SELECT coalesce(max(last_snapshot),0) FROM cycles) AND pinned=0 AND id NOT IN
                    (SELECT id FROM history WHERE pinned=0 ORDER BY id DESC LIMIT 20)
                  AND id NOT IN (SELECT MIN(id) FROM history WHERE ts>=? AND pinned=0 GROUP BY ts/86400000)",
                 [now.saturating_sub(30*86400000)])?;
             // Only new rolling safety copies are pruned. Never trim originals
             // or any browser snapshot inherited from a v1 installation.
-            tx.execute_batch("DELETE FROM history WHERE id IN (
+            tx.execute_batch("DELETE FROM history WHERE id>(SELECT coalesce(max(last_snapshot),0) FROM cycles) AND id IN (
                SELECT id FROM (SELECT id,row_number() OVER(PARTITION BY source->>'client' ORDER BY id DESC) AS rn
                FROM snapshot_source WHERE source->>'original'=0 AND source->>'client' IS NOT NULL)
                WHERE rn>20);")?;
+        }
+        if reset {
+            tx.execute(
+                "UPDATE delivery SET status='unpaired' WHERE status='pending'",
+                [],
+            )?;
+            tx.execute("INSERT INTO cycles VALUES((SELECT coalesce(max(id),0) FROM history),(SELECT coalesce(max(id),0)+1 FROM activity))",[])?;
         }
         activity::write(&tx, log, now)?;
         tx.commit()?;
@@ -123,7 +161,7 @@ impl Store {
     pub fn history(&self) -> Result<Value> {
         let mut stmt = self.0.prepare(
             "SELECT h.id,ts,revision,label,delta,pinned,source,json_array_length(tree),
-        (SELECT count(*) FROM json_each(h.tree) n WHERE (n.value->>'url') IS NULL)
+        (SELECT count(*) FROM json_each(h.tree) n WHERE (n.value->>'url') IS NULL), (SELECT count(*)+1 FROM cycles WHERE last_snapshot<h.id)
         FROM history h LEFT JOIN snapshot_source USING(id) ORDER BY h.id DESC",
         )?;
         let mut rows = stmt.query([])?;
@@ -134,13 +172,20 @@ impl Store {
                 .get::<_, Option<String>>(6)?
                 .map(|s| serde_json::from_str::<Source>(&s))
                 .transpose()?;
-            entries.push(json!({"id":r.get::<_,u64>(0)?,"time":r.get::<_,u64>(1)?,
+            entries.push(json!({"cycle":r.get::<_,u64>(9)?,"id":r.get::<_,u64>(0)?,"time":r.get::<_,u64>(1)?,
                 "revision":r.get::<_,u64>(2)?,"label":r.get::<_,String>(3)?,
                 "added":delta.added.len(),"removed":delta.removed.len(),
                 "edited":delta.changed.len()+delta.moved.len()+delta.reordered.len(),
                 "pinned":r.get::<_,bool>(5)?,"source":source,"count":r.get::<_,usize>(7)?,"folders":r.get::<_,usize>(8)?}));
         }
         Ok(Value::Array(entries))
+    }
+    pub fn archived(&self, id: u64) -> Result<bool> {
+        Ok(self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM cycles WHERE last_snapshot>=?)",
+            [id],
+            |r| r.get(0),
+        )?)
     }
     pub fn load(&self, id: u64) -> Result<(Tree, Option<Source>)> {
         let (data,pinned,source):(String,bool,Option<String>)=self.0.query_row(

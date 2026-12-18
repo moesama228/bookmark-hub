@@ -105,13 +105,16 @@ export function Review({
   const rootText = (c: Status["clients"][number]) => folder(c.root) + " · " + storage(c.root);
   const source = preview?.browser;
   const emptyRestore = single && source && preview?.target.length === 0;
-  const affected = data.clients.filter((c) => c.active || op.kind === "join");
+  const replacing = op.kind === "replace";
+  const origin = replacing ? data.clients.find((c) => c.id === op.id) : undefined;
+  const affected = data.clients.filter((c) => c.active || op.kind === "join" || replacing);
   const mixed = mixedRoots(affected);
-  const hasMismatch = op.kind === "join" && mixed;
+  const hasMismatch = (op.kind === "join" || replacing) && mixed;
   const sameScope = !mixed && new Set(affected.map(rootText)).size === 1;
 
-  const title =
-    op.kind === "join"
+  const title = replacing
+    ? "预览覆盖"
+    : op.kind === "join"
       ? "预览合并"
       : single
         ? "还原单个浏览器"
@@ -119,13 +122,15 @@ export function Review({
           ? "恢复中心版本"
           : "处理 " + name + " 的变更";
   const dangerous =
+    replacing ||
     single ||
     (op.kind === "restore" && !op.node) ||
     !!preview?.changes.some((c) => c.delta.removed.length > 0) ||
     !!preview?.delta.removed.length ||
     !!preview?.returned?.length;
-  const action =
-    op.kind === "join"
+  const action = replacing
+    ? "备份并覆盖"
+    : op.kind === "join"
       ? "备份并合并"
       : single
         ? emptyRestore
@@ -136,19 +141,21 @@ export function Review({
             ? "恢复所选内容"
             : "恢复整个版本"
           : resolutionLabel(preview, op.id, name || "此浏览器", op.side);
-  const risk = single
-    ? emptyRestore
-      ? "确认清空 " + source.name + " 的同步目录"
-      : "已核对目标目录，确认解除配对"
-    : hasMismatch
-      ? dangerous
-        ? "已核对目录对应关系与变更内容"
-        : "确认这些目录直接对应"
-      : op.kind === "restore" && !op.node
-        ? centerDiff
-          ? deletionNotice(preview)
-          : "确认替换各端同步内容"
-        : deletionNotice(preview);
+  const risk = replacing
+    ? "确认用 " + (origin?.name ?? "来源") + " 覆盖其余所选目录"
+    : single
+      ? emptyRestore
+        ? "确认清空 " + source.name + " 的同步目录"
+        : "已核对目标目录，确认解除配对"
+      : hasMismatch
+        ? dangerous
+          ? "已核对目录对应关系与变更内容"
+          : "确认这些目录直接对应"
+        : op.kind === "restore" && !op.node
+          ? centerDiff
+            ? deletionNotice(preview)
+            : "确认替换各端同步内容"
+          : deletionNotice(preview);
   const buttonDisabled =
     choosing ||
     busy ||
@@ -205,15 +212,41 @@ export function Review({
       }
     >
       <div className="plan" inert={busy}>
-        {op.kind === "join" && (
+        {(op.kind === "join" || replacing) && data.clients.length > 1 && data.revision === 0 && (
+          <div className="segmented strategy" role="group" aria-label="首次同步方式">
+            <button
+              aria-pressed={!replacing}
+              onClick={() => {
+                if (replacing) change({ kind: "join", primary: op.id });
+              }}
+            >
+              合并书签
+            </button>
+            <button
+              aria-pressed={replacing}
+              onClick={() => {
+                if (!replacing) change({ kind: "replace", id: op.primary || data.clients[0].id });
+              }}
+            >
+              以一个浏览器为准
+            </button>
+          </div>
+        )}
+        {(op.kind === "join" || replacing) && (
           <>
             <div className="join-order">
               {data.revision === 0 ? (
                 <label className="field">
-                  排序基准
+                  {replacing ? "来源浏览器" : "排序基准"}
                   <Select
-                    value={op.primary}
-                    onChange={(e) => change({ kind: "join", primary: e.target.value })}
+                    value={replacing ? op.id : op.primary}
+                    onChange={(e) =>
+                      change(
+                        replacing
+                          ? { kind: "replace", id: e.target.value }
+                          : { kind: "join", primary: e.target.value },
+                      )
+                    }
                   >
                     {data.clients
                       .filter((c) => !c.active)
@@ -227,9 +260,13 @@ export function Review({
               ) : (
                 <b>沿用中心版本顺序</b>
               )}
-              <p>其他浏览器独有的书签追加到对应目录。</p>
+              <p>
+                {replacing
+                  ? "来源只读。所有目录核对一致后，自动转为双向同步。"
+                  : "其他浏览器独有的书签追加到对应目录。"}
+              </p>
             </div>
-            {sameScope ? (
+            {sameScope && !replacing ? (
               <div className="scope-box common-scope">
                 <b>同步范围</b>
                 <span>
@@ -241,18 +278,33 @@ export function Review({
               <div className="scope-box scope-grid">
                 {affected.map((c) => (
                   <div key={c.id}>
-                    <b>{c.name}</b>
+                    <b>
+                      {c.name}
+                      {replacing && (c.id === op.id ? " · 来源" : " · 覆盖")}
+                    </b>
                     <span>{rootText(c)}</span>
                   </div>
                 ))}
               </div>
             )}
-            {mixed ? (
+            {replacing ? (
+              <Warning>
+                仅替换所选目录内的内容，目标端独有的书签将被移除。浏览器账号同步可能影响其他设备。
+              </Warning>
+            ) : mixed ? (
               <Warning>所选目录直接对应。各目录中的内容会合并，不会复制外层文件夹。</Warning>
             ) : (
               !sameScope && <p>只同步目录内的内容，不复制所选目录本身。</p>
             )}
-            {preview && <Candidates preview={preview} operation={op} change={change} />}
+            {replacing && !!preview?.similar?.length && (
+              <p>
+                {preview.similar.map((x) => x.name + " " + x.count + " 项").join("、")}
+                可能重复，将以来源的副本数量和顺序为准。
+              </p>
+            )}
+            {preview && op.kind === "join" && (
+              <Candidates preview={preview} operation={op} change={change} />
+            )}
             {!!preview?.returned?.length && (
               <Warning>
                 其中 {preview.returned.length} 项与曾经删除的书签同名且网址相同。继续会将它们重新加入。
@@ -329,6 +381,13 @@ export function Review({
             )}
           </>
         )}
+        {isRestore && inspection && (
+          <>
+            <h3>{op.source}</h3>
+            <Warning>{inspection.readOnly}</Warning>
+            <TreeView tree={inspection.original} />
+          </>
+        )}
         {op.kind === "restore" && preview?.original && (
           <>
             <div className="restore-selection">
@@ -391,7 +450,7 @@ export function Review({
                       {!c.online ? " · 离线" : ""}
                     </b>
                     <span className={c.delta.removed.length ? "has-deletion" : undefined}>
-                      {diffLabel(c.delta)}
+                      {replacing && c.id === op.id ? "只读" : diffLabel(c.delta)}
                     </span>
                   </button>
                 ))}
@@ -404,7 +463,7 @@ export function Review({
               delta={current?.delta || preview.delta}
             />
 
-            {!single && (
+            {!single && !replacing && (op.kind !== "join" || preview.changes.some((c) => !c.online)) && (
               <p className="tiny">
                 确认后先在本机备份。
                 {preview.changes.some((c) => !c.online) && "离线浏览器会在下次连接时核对。"}

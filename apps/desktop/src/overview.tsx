@@ -124,7 +124,7 @@ function Controls({
         <button
           className="primary"
           onClick={() =>
-            canReview(c) && c.issue?.kind !== "write"
+            !data.initialSource && canReview(c) && c.issue?.kind !== "write"
               ? preview({ kind: "resolve", id: c.id, side: "hub" })
               : details(c.id)
           }
@@ -242,11 +242,19 @@ export function Overview(props: Props) {
         </div>
         {model.description && <p className="explanation">{model.description}</p>}
       </section>
+      {data.initialSource && (
+        <p className="scope-note">
+          首次覆盖 · {clients.find((c) => c.id === data.initialSource)?.name} 保持只读。
+          {clients.some((c) => c.issue)
+            ? "写入已停止，可在设置中重新设置同步。"
+            : "各端核对一致后开始双向同步。"}
+        </p>
+      )}
       {clients.length > 0 && (
         <section>
           <div className="list-head">
             <h2>已配对的浏览器</h2>
-            {clients.length < browsers.length && model.state !== "first" && (
+            {!data.initialSource && clients.length < browsers.length && model.state !== "first" && (
               <button className="text" onClick={() => add()} disabled={adding}>
                 <Plus />
                 添加浏览器

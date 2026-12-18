@@ -182,7 +182,8 @@ function Diagnostics({ entry }: { entry: Activity }) {
           <dl>
             <dt>操作记录</dt>
             <dd>
-              #{entry.id} · v{entry.revision} · {entry.source}
+              {entry.cycle && "第 " + entry.cycle + " 轮 · "}#{entry.id} · v{entry.revision} ·{" "}
+              {entry.source}
             </dd>
             <dt>操作名称</dt>
             <dd>{entry.title}</dd>

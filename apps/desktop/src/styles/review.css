@@ -289,3 +289,33 @@ button.tree-row:focus-visible {
     padding-block: 7px;
   }
 }
+
+.join-order {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+.strategy button {
+  flex: auto;
+  padding-inline: 12px;
+  white-space: nowrap;
+}
+.reset-list {
+  margin: 14px 0;
+}
+.reset-list > div {
+  display: flex;
+  align-items: center;
+  padding: 10px 12px;
+  gap: 10px;
+}
+.reset-list > div + div {
+  border-top: 1px solid var(--line);
+}
+.reset-list span {
+  color: var(--secondary);
+  overflow-wrap: anywhere;
+}
+.reset-list span:last-child {
+  margin-left: auto;
+  flex-shrink: 0;
+}
