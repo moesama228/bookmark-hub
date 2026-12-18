@@ -114,6 +114,30 @@
   font-size: var(--small);
   font-weight: 400;
 }
+.client-progress {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px 12px;
+  min-width: 148px;
+  white-space: nowrap;
+}
+.write-track {
+  display: block;
+  grid-column: 1 / -1;
+  height: 5px;
+  background: var(--line);
+  border-radius: 4px;
+  overflow: hidden;
+}
+.write-track > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--link);
+}
+.write-detail {
+  margin-top: 14px;
+}
 .status,
 .outcome {
   display: inline-flex;

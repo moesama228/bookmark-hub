@@ -19,7 +19,15 @@ import {
 import { statusText, type Client, type Operation, type Status } from "../../../packages/protocol";
 import { when } from "./api";
 import { BrowserIcon } from "./ui";
-import { browsers, canReview, folder, mixedRoots, overview, storage } from "./presentation";
+import {
+  browsers,
+  canReview,
+  folder,
+  mixedRoots,
+  overview,
+  storage,
+  writeProgress,
+} from "./presentation";
 import { Latest } from "./activity";
 
 type Props = {
@@ -186,6 +194,7 @@ function Controls({
 
 function BrowserRow({ client: c, open }: { client: Client; open: () => void }) {
   const name = folder(c.root);
+  const progress = writeProgress(c);
   const state = c.verifyFailed ? "blocked" : c.status;
   const isTime = !c.pending && c.status !== "pending" && !c.verifyFailed && !c.issue;
   const secondary = c.pending
@@ -206,11 +215,24 @@ function BrowserRow({ client: c, open }: { client: Client; open: () => void }) {
           <span className="sr-only">{storage(c.root)}</span>
         </span>
       </span>
-      <span className="last-check" title={isTime ? "上次核对" : undefined}>
-        {isTime && <span className="sr-only">上次核对 </span>}
-        {secondary}
+      {progress ? (
+        <span className="last-check client-progress">
+          <span>{progress.fraction}</span>
+          {progress.eta && <span>{progress.eta}</span>}
+          <span className="write-track" aria-hidden="true">
+            <span style={{ width: progress.percent + "%" }} />
+          </span>
+        </span>
+      ) : (
+        <span className="last-check" title={isTime ? "上次核对" : undefined}>
+          {isTime && <span className="sr-only">上次核对 </span>}
+          {secondary}
+        </span>
+      )}
+      <span className={"status " + state}>
+        {c.verifyFailed ? "核对失败" : statusText[c.status]}
+        {progress && " " + progress.percent + "%"}
       </span>
-      <span className={"status " + state}>{c.verifyFailed ? "核对失败" : statusText[c.status]}</span>
       <ChevronRight />
     </button>
   );
@@ -227,7 +249,7 @@ export function Overview(props: Props) {
       <section className="summary">
         <Seal state={model.state} />
         <div className="summary-copy">
-          <h1>{model.title}</h1>
+          <h1 aria-live="polite">{model.title}</h1>
           {!model.description && (
             <p className="totals">
               <Bookmark />

@@ -26,6 +26,37 @@ export function canReview(c: Client) {
   );
 }
 
+export function writeProgress(c: Client) {
+  const p = c.progress;
+  if (
+    !p ||
+    c.verifyFailed ||
+    c.issue ||
+    !c.online ||
+    c.fresh === false ||
+    (c.status !== "syncing" && c.status !== "detaching") ||
+    !Number.isSafeInteger(p.done) ||
+    !Number.isSafeInteger(p.total) ||
+    p.done <= 0 ||
+    p.done >= p.total
+  )
+    return;
+  const seconds = p.seconds;
+  const eta =
+    !seconds || seconds < 0
+      ? ""
+      : seconds <= 1
+        ? "即将完成"
+        : seconds < 60
+          ? "约 " + seconds + " 秒"
+          : "约 " + Math.ceil(seconds / 60) + " 分钟";
+  return {
+    fraction: p.done + " / " + p.total + " 步",
+    percent: Math.floor((p.done * 100) / p.total),
+    eta,
+  };
+}
+
 // A green overview requires every paired browser to have verified the revision.
 // A pending browser and one in recovery need different next actions.
 export function overview(data: Status) {
@@ -101,7 +132,10 @@ export function overview(data: Status) {
       title: "等待浏览器连接",
       description: offline.map((c) => c.name).join("、") + " 重新连接后会自动核对。",
     } as const;
+  if (data.initialSource && clients.some((c) => c.id !== data.initialSource && c.status === "syncing"))
+    return { state: "checking", title: "正在导入书签", description: "" } as const;
   if (
+    data.initialSource ||
     busy ||
     clients.some(
       (c) =>

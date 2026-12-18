@@ -1,6 +1,7 @@
 /// <reference lib="webworker" />
 import { defineBackground } from "wxt/utils/define-background";
-import { execute, Interrupted, read, RootChanged, type Journal } from "../bookmarks";
+import { execute, Interrupted, read, RootChanged, same } from "../bookmarks";
+import { clearJournal, journalHeader, savedPlan, failureCheckpoint } from "../journal";
 import type { BrowserName, Client, Root, Plan } from "../../../packages/protocol";
 import { protocol } from "../../../packages/protocol";
 
@@ -83,19 +84,11 @@ export default defineBackground(() => {
   const notifyFailure = async (socket: WebSocket, error: unknown) => {
     if (socket !== ws || !connected) return;
     pending = false;
-    const journal = (await chrome.storage.local.get("journal").catch(() => ({ journal: undefined })))
-      .journal as Journal | undefined;
+    const { step, checkpoint } = (await failureCheckpoint().catch(() => undefined)) ?? {
+      step: 0,
+      checkpoint: undefined,
+    };
     if (socket !== ws || !connected) return;
-    const step = journal?.done || 0;
-    const checkpoint = journal
-      ? {
-          id: journal.plan.id,
-          bindings: {
-            ...journal.bindings,
-            ...(journal.created ? { [journal.created[0]]: journal.created[1] } : {}),
-          },
-        }
-      : undefined;
     const kind =
       error instanceof RootChanged ? "root" : error instanceof Interrupted ? "interrupted" : "write";
     badge("!", "#b45309");
@@ -141,10 +134,22 @@ export default defineBackground(() => {
   async function apply(plan: Plan, socket: WebSocket) {
     const paired = pairing;
     if (!paired || !connected || paused || blocked) return;
+    if (importing) {
+      // onImportEnded schedules the fresh scan that can authorize a new write.
+      pending = false;
+      return;
+    }
     pending = true;
-    const valid = () => connected && ws === socket && pairing === paired && !paused && !blocked;
+    const valid = () =>
+      connected && ws === socket && pairing === paired && !paused && !blocked && !importing;
     const answer = await execute(paired.root, plan, valid, (j) => {
-      send(socket, { type: "progress", id: plan.id, tree: j.current, bindings: j.bindings });
+      send(socket, {
+        type: "progress",
+        id: plan.id,
+        tree: j.current,
+        bindings: j.bindings,
+        progress: { done: j.done, total: j.total, seconds: j.seconds },
+      });
     });
     if (!answer || !valid()) {
       pending = false;
@@ -158,6 +163,18 @@ export default defineBackground(() => {
         return;
       }
       previous = ids;
+      // The last ID-cache write is asynchronous too. No await may separate
+      // the final scope/content comparison from sending the receipt.
+      const final = await read(paired.root);
+      if (!valid()) {
+        if (socket === ws) pending = false;
+        return;
+      }
+      if (
+        !same(answer.tree, final.tree) ||
+        (plan.restorePath !== undefined && plan.restorePath !== final.root.path)
+      )
+        throw new Interrupted();
     }
     send(socket, answer);
   }
@@ -176,7 +193,7 @@ export default defineBackground(() => {
       for (let attempt = 0; attempt < 2; attempt++) {
         if (ws !== socket || pairing !== owner) return;
         try {
-          await chrome.storage.local.remove(["pair", "journal", "previous"]);
+          await clearJournal(await journalHeader(), ["pair", "previous"]);
           break;
         } catch {
           if (attempt === 0) continue;
@@ -233,21 +250,21 @@ export default defineBackground(() => {
         dirty = true;
         return;
       }
-      const saved = (await chrome.storage.local.get("journal")).journal as Journal | undefined;
+      const saved = await journalHeader();
       if (saved && saved.plan.id === data.planId && !blocked && !paused) {
-        await apply(saved.plan, socket);
+        await apply(await savedPlan(saved), socket);
         return;
       }
-      if (saved && saved.plan.id !== data.planId) await chrome.storage.local.remove("journal");
+      if (saved && saved.plan.id !== data.planId) await clearJournal(saved);
       if (!blocked || client.issue?.kind !== "root") await scan();
       return;
     }
     if (type === "acked") {
       // Releases before 0.4 omit ackId, but only a completed plan has
       // no current planId. Never discard a newer interrupted write.
-      const saved = (await chrome.storage.local.get("journal")).journal as Journal | undefined;
+      const saved = await journalHeader();
       if (data.planId || (saved && data.ackId && saved.plan.id !== data.ackId)) return;
-      if (saved) await chrome.storage.local.remove("journal");
+      if (saved) await clearJournal(saved);
       dirty = true;
     }
     pending = false;
@@ -383,7 +400,7 @@ export default defineBackground(() => {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || "配对失败，请重试。");
     const auth: Pair = { id: data.id, token: data.token, name: request.name, root };
-    await chrome.storage.local.remove(["journal", "previous"]);
+    await clearJournal(await journalHeader(), ["previous"]);
     lastInfo = "";
     await chrome.storage.local.set({ pair: auth, info: { waiting: true } });
   }

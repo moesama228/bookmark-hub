@@ -83,6 +83,7 @@ enum Input {
         outside: BTreeSet<String>,
     },
     Progress {
+        progress: Option<model::WriteProgress>,
         id: Uuid,
         tree: Tree,
         bindings: Bindings,
@@ -121,6 +122,9 @@ impl Core {
         // An old successful revision must not appear verified while the new
         // session is still reading its disk state.
         self.state.clients[i].fresh = false;
+        if let Some(plan) = &mut self.state.clients[i].plan {
+            plan.progress = None;
+        }
         self.state.clients[i].connector_version = hello.connector_version.filter(|version| {
             version.len() <= 23
                 && version.split('.').count() <= 4
@@ -295,6 +299,7 @@ impl Core {
                 send_plan = draft.observe(id, root, tree, outside, now(), &mut backups)?;
             }
             Input::Progress {
+                progress,
                 id: pid,
                 tree,
                 bindings,
@@ -303,6 +308,13 @@ impl Core {
                 c.checkpoint(pid, bindings, &tree)?;
                 if let Some(plan) = &mut c.plan {
                     plan.count = sync_engine::Delta::between(&partial, &plan.target).count();
+                    // A node may change parent, content and position. This is
+                    // an operation count, distinct from the remaining delta.
+                    plan.progress = progress.filter(|p| {
+                        p.done > 0
+                            && p.done < p.total
+                            && p.total <= plan.from.len() + 3 * plan.target.len()
+                    });
                 }
                 c.observed = Some(tree);
                 c.fresh = !draft.paused;
@@ -606,6 +618,52 @@ mod activity_tests {
         )
         .unwrap()
     }
+    #[test]
+    fn progress_is_transient_and_never_completes_a_delivery() {
+        let (hub, a, b, _) = setup();
+        let mut c = hub.lock().unwrap();
+        let mut tree = c.state.clients[0].observed.clone().unwrap();
+        let old = tree.clone();
+        tree.extend([add("3", "new"), add("4", "next")]);
+        observe(&mut c, a, tree.clone());
+        let plan = observe(&mut c, b, old)["plan"].clone();
+        let mut map = plan["bindings"].clone();
+        map["3"] = plan["target"][2]["id"].clone();
+        let mut partial = json!({"type":"progress","tree":tree[..3].to_vec(),"id":plan["id"],
+             "bindings":map,"progress":{"done":1,"total":2,"seconds":1}});
+        let p = c
+            .receive(b, b, serde_json::from_value(partial.clone()).unwrap())
+            .unwrap();
+        assert_eq!(p["client"]["progress"], partial["progress"]);
+        assert_eq!(p["client"]["status"], "syncing");
+        assert_eq!(c.state.clients[1].revision, 1);
+        assert_eq!(c.state.clients[1].base.len(), 2);
+        assert!(c.state.clients[1].summary(true, true, 2)["progress"].is_null());
+        assert!(c.state.clients[1].summary(false, false, 2)["progress"].is_null());
+        assert!(
+            json!(c.state)["clients"][1]["plan"]
+                .get("progress")
+                .is_none()
+        );
+        // An impossible counter and a pre-0.7 sender carry no UI estimate.
+        partial["progress"]["done"] = json!(3);
+        for _ in 0..2 {
+            let p = c
+                .receive(b, b, serde_json::from_value(partial.clone()).unwrap())
+                .unwrap();
+            assert!(p["client"]["progress"].is_null());
+            partial.as_object_mut().unwrap().remove("progress");
+        }
+        map["4"] = plan["target"][3]["id"].clone();
+        let ack = json!({"type":"ack","tree":tree,"id":plan["id"],"bindings":map});
+        let p = c
+            .receive(b, b, serde_json::from_value(ack).unwrap())
+            .unwrap();
+        assert_eq!(p["client"]["status"], "synced");
+        assert!(p["client"]["progress"].is_null());
+        assert_eq!(c.state.clients[1].revision, 2);
+    }
+
     #[test]
     fn last_target_ack_requires_a_new_source_read_before_bidirectional_sync() {
         let (hub, source, target, _) = setup();

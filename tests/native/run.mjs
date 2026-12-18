@@ -22,25 +22,50 @@ const tree = [1, 2].map((n) => ({
   title: "临时书签 " + n,
   url: "https://example.invalid/" + n,
 }));
-function socket(auth, all, root = scope) {
+function socket(auth, all, root = scope, emptyTarget = false) {
   const ws = new WebSocket("ws://" + endpoint + "/v1/sync", { headers: { Origin: source } });
   all.push(ws);
   let snapshots = 0;
+  let observed = emptyTarget ? [] : tree,
+    plan;
   const send = () => {
     snapshots++;
-    ws.send(JSON.stringify({ type: "snapshot", root, tree }));
+    ws.send(JSON.stringify({ type: "snapshot", root, tree: observed }));
   };
   ws.onopen = () => ws.send(JSON.stringify({ ...auth, protocol: 1, root, connectorVersion: version }));
   ws.onmessage = (e) => {
     const data = JSON.parse(e.data);
-    if (data.type === "ready" || data.type === "scan") send();
+    if (!plan && (data.type === "ready" || data.type === "scan")) send();
+    if (emptyTarget && data.type === "plan") {
+      plan = data.plan;
+      assert.equal(plan.target.length, 2);
+      ws.send(
+        JSON.stringify({
+          type: "progress",
+          id: plan.id,
+          tree: tree.slice(0, 1),
+          bindings: { [tree[0].id]: plan.target[0].id },
+          progress: { done: 1, total: 2, seconds: 3 },
+        }),
+      );
+    }
     if (data.type === "revoked") ws.close();
   };
   const heartbeat = setInterval(() => {
     if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "ping" }));
   }, 20000);
   ws.onclose = () => clearInterval(heartbeat);
-  return { ws, count: () => snapshots };
+  return {
+    ws,
+    count: () => snapshots,
+    finish() {
+      assert(plan);
+      observed = tree;
+      const bindings = Object.fromEntries(tree.map((n, i) => [n.id, plan.target[i].id]));
+      ws.send(JSON.stringify({ type: "ack", id: plan.id, tree, bindings }));
+      plan = undefined;
+    },
+  };
 }
 function timed(promise, ms, details) {
   let timer;
@@ -429,7 +454,8 @@ export async function exercise(test) {
     // Each socket already holds the original two synthetic links, so the
     // active center remains at v1 and does not require any emulated writes.
     const names = ["Edge", "Chrome", "Ego Lite"];
-    async function pairBrowsers() {
+    async function pairBrowsers(emptyChrome = false) {
+      let target;
       for (const [index, name] of names.entries()) {
         const root =
           index === 1
@@ -448,11 +474,13 @@ export async function exercise(test) {
           body: JSON.stringify({ name, root, code, protocol: 1 }),
         });
         assert.equal(pair.status, 200);
-        socket(await pair.json(), app.sockets, root);
+        const cli = socket(await pair.json(), app.sockets, root, emptyChrome && name === "Chrome");
+        if (name === "Chrome") target = cli;
         await waitFor(async () =>
           (await action("status")).clients.some((c) => c.name === name && c.status === "pending"),
         );
       }
+      return target;
     }
     await pairBrowsers();
     await expect((d) => d.text.includes("准备合并书签"));
@@ -517,7 +545,7 @@ export async function exercise(test) {
     await app.click(".modal-actions .primary");
     await waitFor(async () => (await action("status")).cycle === 2);
     await expect((d) => d.page === "同步概览" && !d.title);
-    await pairBrowsers();
+    const target = await pairBrowsers(true);
     await expect((d) => d.text.includes("准备合并书签"));
     await app.click(".summary .primary");
     await expect((d) => d.title === "预览合并" && d.text.includes("以一个浏览器为准"));
@@ -527,6 +555,28 @@ export async function exercise(test) {
     await capture("replace");
     await app.click("dialog .risk input");
     await app.click(".modal-actions .primary");
+    await expect(
+      (d) =>
+        !d.title &&
+        d.text.includes("正在导入书签") &&
+        d.text.includes("50%") &&
+        d.text.includes("约 3 秒"),
+    );
+    const writing = await action("status");
+    assert(writing.initialSource);
+    report.progress = writing.clients.find((c) => c.name === "Chrome").progress;
+    assert.deepEqual(report.progress, { done: 1, total: 2, seconds: 3 });
+    assert(await app.ui('!document.querySelector(".toast")'));
+    await capture("progress");
+    await app.click(".clients .client:nth-child(2)");
+    await expect((d) => d.title === "Chrome" && d.text.includes("1 / 2 步"));
+    assert(
+      await app.ui(
+        `document.querySelector('[role="progressbar"]').getAttribute("aria-valuenow")==="50"`,
+      ),
+    );
+    await app.click('dialog button[aria-label="关闭"]');
+    target.finish();
     await waitFor(async () => {
       const s = await action("status");
       return (
@@ -537,7 +587,8 @@ export async function exercise(test) {
       );
     });
     assert.equal((await action("history")).filter((item) => item.cycle === 2).length, 3);
-    console.log("WebKit reset, re-pair and read-only source verification passed");
+    await expect((d) => !d.title && d.text.includes("已同步") && !d.text.includes("50%"));
+    console.log("WebKit reset, re-pair, live progress and read-only source verification passed");
     console.log(
       "Silent paired launch, notification deduplication, click and cleanup passed",
       report.restart,

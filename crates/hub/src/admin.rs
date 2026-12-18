@@ -582,6 +582,7 @@ impl Core {
                     c.issue = None;
                     c.map = map.clone();
                     c.plan = Some(model::Plan {
+                        progress: None,
                         id: Uuid::new_v4(),
                         restore_path: c.root.path.clone(),
                         revision: draft.revision,

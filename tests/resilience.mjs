@@ -123,17 +123,11 @@ try {
       });
   });
   await delay(500);
+  const reconnect = await env.holdWrite(reopened, 68);
   await admin("pause", { paused: false });
-  await waitFor(
-    () =>
-      reopened.evaluate(async () => {
-        const { journal } = await chrome.storage.local.get("journal");
-        return journal?.done > 2 && journal.done < 100;
-      }),
-    10000,
-    10,
-  );
+  await reconnect.wait();
   await env.stop();
+  await reconnect.release();
   await delay(500);
   await env.start();
   s = await env.sync(2, s.revision + 1, 35000);
@@ -166,17 +160,11 @@ try {
       });
   });
   await delay(460);
+  const concurrent = await env.holdWrite(reopened, 13);
   await admin("pause", { paused: false });
-  await waitFor(
-    () =>
-      reopened.evaluate(async () => {
-        const { journal } = await chrome.storage.local.get("journal");
-        return journal?.done > 3 && journal.done < 65;
-      }),
-    10000,
-    10,
-  );
+  await concurrent.wait();
   await modify(reopened, "网站 9", { title: "写入中改名" });
+  await concurrent.release();
   const interruption = await issue("unknown");
   assert.equal(interruption.id, second.id);
   const recovery = { kind: "resolve", id: second.id, side: "local" };

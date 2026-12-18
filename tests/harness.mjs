@@ -285,7 +285,63 @@ export async function testEnv() {
     if (base.startsWith(results + "/isolated-") && !process.env.KEEP_TEST_DATA)
       await rm(base, { recursive: true, force: true, maxRetries: 3 });
   }
-  return { admin, key, launch, contexts, start, stop, close, apply, pair, sync, base, changes };
+  // Pause the disposable worker immediately after a real durable write.
+  // Polling a fast operation can miss a fault window entirely. Nothing in
+  // the installed worker or in the test host implements this hook.
+  async function holdWrite(page, step) {
+    assert([...contexts.values()].includes(page.context()));
+    const worker = page
+      .context()
+      .serviceWorkers()
+      .find((w) => w.url().startsWith("chrome-extension://" + identity.id + "/"));
+    assert(worker, "Missing connector worker");
+    await worker.evaluate((step) => {
+      const local = chrome.storage.local;
+      const set = local.set;
+      const gate = Promise.withResolvers();
+      globalThis.releaseWrite = gate.resolve;
+      local.set = async function (data) {
+        const result = await set.call(local, data);
+        if (data.journal?.done === step) {
+          local.set = set;
+          await gate.promise;
+        }
+        return result;
+      };
+    }, step);
+    return {
+      wait: () =>
+        waitFor(
+          () =>
+            page.evaluate(
+              async (step) => (await chrome.storage.local.get("journal")).journal?.done === step,
+              step,
+            ),
+          10000,
+          10,
+        ),
+      release: () =>
+        worker.evaluate(() => {
+          globalThis.releaseWrite();
+          delete globalThis.releaseWrite;
+        }),
+    };
+  }
+  return {
+    admin,
+    key,
+    launch,
+    holdWrite,
+    contexts,
+    start,
+    stop,
+    close,
+    apply,
+    pair,
+    sync,
+    base,
+    changes,
+  };
 }
 
 export async function seed(page, count = 12, extra = "") {

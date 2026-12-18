@@ -1,12 +1,13 @@
 // A deterministic UI fault injection test. No extension, host, real profiles,
 // clipboard access or OS permissions are involved.
+import { AxeBuilder } from "@axe-core/playwright";
 import { chromium } from "playwright";
 import { EventEmitter } from "node:events";
 import os from "node:os";
 import { mkdir, writeFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { uiServer } from "./ui-server.mjs";
-import { browsers, checkBrowserHome, results, waitFor } from "./harness.mjs";
+import { browsers, checkBrowserHome, results, waitFor, version } from "./harness.mjs";
 
 checkBrowserHome(process.env, os.userInfo().homedir);
 await mkdir(results, { recursive: true });
@@ -129,15 +130,87 @@ const server = await uiServer({
   },
 });
 try {
-  const ui = await browser.newPage({
+  const context = await browser.newContext({
     viewport: { width: 640, height: 520 },
     locale: "zh-CN",
     reducedMotion: "reduce",
   });
+  const ui = await context.newPage();
   ui.on("pageerror", (e) => errors.push(e.message));
   ui.setDefaultTimeout(4500);
   const button = (name) => ui.getByRole("button", { name, exact: true });
   const click = (name) => button(name).click();
+  // A fast first import can finish in less time than taking a screenshot.
+  // Exercise verified progress and the last source read as separate UI states.
+  const initial = structuredClone(state);
+  Object.assign(state, {
+    revision: 1,
+    initialSource: "Edge",
+    bookmarks: 865,
+    folders: 132,
+    clients: clients.map((c, i) => ({
+      ...c,
+      active: true,
+      connectorVersion: version,
+      revision: i === 0 ? 0 : 1,
+      root: { title: i === 1 ? "收藏夹栏" : "书签栏", folderType: "bookmarks-bar", syncing: i !== 2 },
+      status: i === 0 ? "syncing" : "synced",
+      checked: i === 0 ? 0 : Date.now(),
+      bookmarks: i === 0 ? 455 : 865,
+      folders: i === 0 ? 80 : 132,
+      pending: i === 0 ? 462 : 0,
+      progress: i === 0 ? { done: 535, total: 997, seconds: 3 } : null,
+    })),
+  });
+  await ui.goto(server.origin);
+  const verifyProgress = async (file) => {
+    await ui.screenshot({ path: results + "/" + file + ".png", animations: "disabled" });
+    assert(
+      await ui
+        .locator("main, .client, dialog[open], .modal-body")
+        .evaluateAll((nodes) => nodes.every((n) => n.scrollWidth <= n.clientWidth + 1)),
+    );
+    const report = await new AxeBuilder({ page: ui })
+      .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+      .analyze();
+    assert.deepEqual(
+      report.violations.map((v) => v.id),
+      [],
+    );
+  };
+  await ui.getByText("正在导入书签").waitFor();
+  const importing = ui.locator(".client").first();
+  assert.match(await importing.innerText(), /535 \/ 997 步/);
+  assert.match(await importing.innerText(), /53%/);
+  assert.match(await importing.innerText(), /约 3 秒/);
+  await verifyProgress("import-compact");
+  await ui.setViewportSize({ width: 898, height: 640 });
+  await verifyProgress("import-overview");
+  await ui.emulateMedia({ colorScheme: "dark" });
+  await importing.click();
+  const meter = ui.getByRole("progressbar", { name: "Chrome 写入进度" });
+  await meter.waitFor();
+  assert.equal(await meter.getAttribute("aria-valuenow"), "53");
+  await verifyProgress("import-detail-dark");
+  Object.assign(state.clients[0], {
+    progress: null,
+    pending: 0,
+    status: "synced",
+    revision: 1,
+    checked: Date.now(),
+    bookmarks: 865,
+    folders: 132,
+  });
+  changes.emit("changed");
+  await meter.waitFor({ state: "detached" });
+  await ui.keyboard.press("Escape");
+  await ui.getByRole("heading", { name: "正在核对书签" }).waitFor();
+  delete state.initialSource;
+  changes.emit("changed");
+  await ui.getByRole("heading", { name: "已同步", exact: true }).waitFor();
+  await ui.emulateMedia({ colorScheme: "light" });
+  await ui.setViewportSize({ width: 640, height: 520 });
+  Object.assign(state, initial, { clients });
   await ui.goto(server.origin);
   await click("预览合并");
   const confirm = ui.locator(".scope-accept input");
@@ -358,6 +431,7 @@ try {
   await click("关闭");
   assert.deepEqual(errors, []);
   const report = {
+    transientImportProgress: true,
     stalePlanRemoved: true,
     retryRequiresNewConsent: true,
     pauseInvalidatesConsent: true,

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Unplug, ChevronRight } from "lucide-react";
 import type { Client, Operation } from "../../../packages/protocol";
 import { statusText } from "../../../packages/protocol";
-import { canReview, storage, folder } from "./presentation";
+import { canReview, storage, folder, writeProgress } from "./presentation";
 import { errorText, when } from "./api";
 import { BrowserIcon, Modal, Warning } from "./ui";
 import { ConnectorManager } from "./pairing";
@@ -19,6 +19,7 @@ export function Details({
   preview: (op: Operation) => void;
   run: (type: string, args?: object) => Promise<void>;
 }) {
+  const progress = writeProgress(c);
   const [forget, setForget] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -108,12 +109,38 @@ export function Details({
               {c.verifyFailed ? "核对失败" : statusText[c.status]}
             </span>
           </div>
+          {progress && (
+            <div
+              className="write-track write-detail"
+              role="progressbar"
+              aria-label={c.name + " 写入进度"}
+              aria-valuenow={progress.percent}
+              aria-valuetext={progress.fraction + "，" + progress.percent + "%"}
+            >
+              <span style={{ width: progress.percent + "%" }} />
+            </div>
+          )}
           <dl className="facts">
-            {!!c.pending && (
+            {progress ? (
               <>
-                <dt>待应用</dt>
-                <dd>{c.pending} 项</dd>
+                <dt>写入进度</dt>
+                <dd>
+                  {progress.fraction} · {progress.percent}%
+                </dd>
+                {progress.eta && (
+                  <>
+                    <dt>预计剩余</dt>
+                    <dd>{progress.eta}</dd>
+                  </>
+                )}
               </>
+            ) : (
+              !!c.pending && (
+                <>
+                  <dt>待应用</dt>
+                  <dd>{c.pending} 项</dd>
+                </>
+              )
             )}
             <dt>目录内容</dt>
             <dd>

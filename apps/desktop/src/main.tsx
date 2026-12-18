@@ -227,6 +227,12 @@ function App() {
             close();
             setPage("home");
             void refresh();
+            // The overview announces imports live. A fixed-duration message
+            // can outlast the entire write and contradict its final receipt.
+            if (dialog.operation.kind === "join" || dialog.operation.kind === "replace") {
+              setNotice("");
+              return;
+            }
             toast(
               dialog.operation.kind === "restoreBrowser"
                 ? "已隔离目标浏览器，核对成功后将解除配对"

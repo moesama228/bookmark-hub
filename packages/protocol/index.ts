@@ -50,6 +50,7 @@ export type Client = {
   folders: number;
   bookmarks: number;
   pending: number;
+  progress?: { done: number; total: number; seconds?: number | null } | null;
 };
 export type Code = { code: string; expires: number };
 export type Status = {

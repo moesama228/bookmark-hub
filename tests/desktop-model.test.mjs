@@ -211,3 +211,26 @@ test("accent text, links, and keyboard focus stay visible on light and dark back
         }
   }
 });
+
+test("verified progress keeps the overview busy until the final source check", async () => {
+  const { writeProgress } = await import("../apps/desktop/src/presentation.ts");
+  const c = { ...client, status: "syncing", progress: { done: 535, total: 997, seconds: 3 } };
+  assert.deepEqual(writeProgress(c), { fraction: "535 / 997 步", percent: 53, eta: "约 3 秒" });
+  assert.equal(writeProgress({ ...c, progress: { done: 996, total: 997, seconds: 1 } }).percent, 99);
+  assert.equal(writeProgress({ ...c, progress: { done: 996, total: 997, seconds: 1 } }).eta, "即将完成");
+  for (const patch of [
+    { status: "offline" },
+    { status: "paused" },
+    { issue: {} },
+    { verifyFailed: true },
+    { progress: { done: 0, total: 0 } },
+    { progress: null },
+  ])
+    assert.equal(writeProgress({ ...c, ...patch }), undefined);
+  assert.equal(state({}, { initialSource: client.id }).state, "checking");
+  assert.equal(state(c, { initialSource: "edge" }).title, "正在导入书签");
+  assert.equal(
+    state({ status: "syncing", pending: 997 }, { initialSource: "edge" }).title,
+    "正在导入书签",
+  );
+});

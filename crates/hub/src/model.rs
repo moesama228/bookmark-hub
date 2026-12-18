@@ -37,6 +37,17 @@ pub struct Plan {
     pub bindings: Bindings,
     pub target: Tree,
     pub count: usize,
+    // Live presentation only. A cursor never changes the trusted revision,
+    // participates in a fingerprint or survives a worker session.
+    #[serde(skip)]
+    pub progress: Option<WriteProgress>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WriteProgress {
+    pub done: usize,
+    pub total: usize,
+    pub seconds: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -142,8 +153,18 @@ impl Client {
     pub fn summary(&self, online: bool, paused: bool, rev: u64) -> Value {
         let tree = self.observed.as_deref().unwrap_or_default();
         let folders = tree.iter().filter(|n| n.folder()).count();
+        let status = self.status(online, paused, rev);
+        let progress = self
+            .plan
+            .as_ref()
+            .and_then(|plan| plan.progress.as_ref())
+            .filter(|_| {
+                self.verification_error.is_none()
+                    && self.fresh
+                    && matches!(status, "syncing" | "detaching")
+            });
         json!({"id":self.id,"name":self.name,"root":self.root,"active":self.active,"detaching":self.detaching,
-            "status":self.status(online,paused,rev),"issue":self.issue,"checked":self.checked,
+            "status":status,"progress":progress,"issue":self.issue,"checked":self.checked,
             "connectorVersion":self.connector_version.as_deref().filter(|_| online),
             "verifyFailed":self.verification_error.is_some(),"revision":self.revision,"folders":folders,"bookmarks":tree.len()-folders,
             "online":online,"fresh":online && self.fresh,"pending":self.plan.as_ref().map(|p|p.count).unwrap_or(0)})
@@ -542,6 +563,7 @@ impl State {
             c.map = map.clone();
             c.outside.clear();
             let p = Plan {
+                progress: None,
                 id: Uuid::new_v4(),
                 restore_path: None,
                 revision: self.revision,

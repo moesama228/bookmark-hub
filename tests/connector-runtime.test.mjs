@@ -22,13 +22,18 @@ function mock(initial = {}, paused = false, storageHooks = {}) {
     badges = [];
   const blocked = Promise.withResolvers();
   function event() {
-    let call;
+    const callbacks = new Set();
     return {
       addListener(f) {
-        call = f;
+        callbacks.add(f);
+      },
+      removeListener(f) {
+        callbacks.delete(f);
       },
       trigger(...args) {
-        return call(...args);
+        let result;
+        for (const fn of callbacks) result = fn(...args);
+        return result;
       },
     };
   }
@@ -148,6 +153,7 @@ function mock(initial = {}, paused = false, storageHooks = {}) {
   const message = (type) => new Promise((ok) => runtime.onMessage.trigger({ type }, { id: "test" }, ok));
   return {
     sockets,
+    bookmarks: chrome.bookmarks,
     storage,
     unblock: blocked.resolve,
     message,
@@ -460,4 +466,64 @@ test("temporary storage read errors back off without discarding credentials", as
   assert.equal(x.timers.size, 1);
   x.sockets[0].open();
   assert.equal(x.sockets[0].sent[0].id, pair.id);
+});
+
+test("an intervening edit during the last ID cache write cannot receive an ACK", async () => {
+  const children = [];
+  const x = mock({ pair }, false, {
+    tree: () => structuredClone([{ id: "0", children: [{ ...root, children }] }]),
+    set(data) {
+      if (data.previous) children.push({ id: "42", title: "manual", parentId: root.id });
+    },
+  });
+  await drain();
+  const s = x.sockets[0];
+  s.open();
+  s.message({ type: "ready", client });
+  await drain();
+  s.message({ type: "plan", plan: { id: "last", from: [], target: [], bindings: {} } });
+  await drain();
+  assert(!s.sent.some((m) => m.type === "ack"));
+  assert.equal(s.sent.at(-1).kind, "interrupted");
+  assert.equal(s.sent.at(-1).actual[0].title, "manual");
+  assert.equal(x.storage.journal.plan.id, "last");
+});
+
+test("a native browser import already in progress defers a new plan until a fresh scan", async () => {
+  const x = mock({ pair });
+  await drain();
+  const s = x.sockets[0];
+  s.open();
+  s.message({ type: "ready", client });
+  await drain();
+  x.bookmarks.onImportBegan.trigger();
+  s.message({ type: "plan", plan: { id: "busy", from: [], target: [], bindings: {} } });
+  await drain();
+  assert.equal(x.storage.journal, undefined);
+  assert(!s.sent.some((m) => m.type === "ack"));
+  x.bookmarks.onImportEnded.trigger();
+  const scan = [...x.timers].find((timer) => timer.ms === 300);
+  scan.fn();
+  await drain();
+  assert.equal(s.sent.filter((m) => m.type === "snapshot").length, 2);
+});
+
+test("a matching ACK or revocation clears every ID block and the plan; a stale ACK preserves them", async () => {
+  for (const type of ["acked", "revoked"]) {
+    const x = mock({ pair });
+    await drain();
+    const s = x.sockets[0];
+    s.open();
+    s.message({ type: "ready", client });
+    await drain();
+    const journal = { format: 2, plan: { id: "B" }, done: 131, ids: ["129", "130", "131"], blocks: 2 };
+    const keys = { journal, journalPlan: { id: "B" }, journalIds0: ["1"], journalIds1: ["65"] };
+    Object.assign(x.storage, structuredClone(keys));
+    s.message({ type: "acked", client, ackId: "old" });
+    await drain();
+    for (const [k, v] of Object.entries(keys)) assert.deepEqual(x.storage[k], v);
+    s.message({ type, client, ackId: "B" });
+    await drain();
+    for (const k of Object.keys(keys)) assert.equal(x.storage[k], undefined);
+  }
 });

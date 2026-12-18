@@ -123,18 +123,19 @@ try {
   await confirm.check();
   assert(await button("备份并覆盖").isEnabled());
   assert(await ui.locator(".modal-actions").evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  const fault = await env.holdWrite(chromePage, 12);
   await click("备份并覆盖");
-  await waitFor(
-    () =>
-      chromePage.evaluate(async () => {
-        const { journal } = await chrome.storage.local.get("journal");
-        return journal?.done > 2 && journal.done < 70;
-      }),
-    10000,
-    10,
+  await fault.wait();
+  await ui.getByRole("heading", { name: "正在导入书签" }).waitFor();
+  assert.equal(
+    await ui.locator(".toast").count(),
+    0,
+    "a stale notification must not overlay live progress",
   );
+  assert.equal(await ui.locator("h1").getAttribute("aria-live"), "polite");
   assert.equal((await status()).initialSource, origin.id);
   await env.stop();
+  await fault.release();
   await env.start();
   await env.sync(3, 1, 35000);
   await waitFor(async () => !(await status()).initialSource);

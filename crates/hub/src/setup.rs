@@ -78,6 +78,7 @@ impl State {
             return Ok(Some(plan.clone()));
         }
         let plan = model::Plan {
+            progress: None,
             id: Uuid::new_v4(),
             revision: rev,
             restore_path: c.root.path.clone(),

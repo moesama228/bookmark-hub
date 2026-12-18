@@ -1,4 +1,4 @@
-// Rehearse an upgrade from a trusted 0.3.1, 0.4.0, 0.4.1 or 0.5.0 source tree. Both generations use
+// Rehearse an upgrade from a trusted 0.3.1, 0.4.0, 0.4.1, 0.5.0 or 0.6.0 source tree. Both generations use
 // real extension APIs in disposable profiles. Neither service opens the user DB.
 import assert from "node:assert/strict";
 import { copyFile, cp, readFile, writeFile, rename } from "node:fs/promises";
@@ -20,13 +20,13 @@ import {
   results,
   waitFor,
 } from "./harness.mjs";
-assert(process.argv[2], "Supply a trusted 0.3.1, 0.4.0, 0.4.1 or 0.5.0 source directory");
+assert(process.argv[2], "Supply a trusted 0.3.1, 0.4.0, 0.4.1, 0.5.0 or 0.6.0 source directory");
 assert.notEqual(process.env.BOOKMARK_REAL_BROWSERS, "1");
 assert(process.argv.length === 3 || (process.argv.length === 4 && process.argv[3] === "--reload"));
 const reloadInPlace = process.argv[3] === "--reload";
 const old = path.resolve(process.argv[2]);
 const previous = JSON.parse(await readFile(old + "/package.json", "utf8")).version;
-assert(["0.3.1", "0.4.0", "0.4.1", "0.5.0"].includes(previous));
+assert(["0.3.1", "0.4.0", "0.4.1", "0.5.0", "0.6.0"].includes(previous));
 const e = await testEnv();
 const binary = e.base + "/test-host";
 const source = e.base + "/source";
@@ -131,6 +131,79 @@ const profiles = async () =>
       }),
     ),
   );
+// Use the real 0.6 journal and v5 database, including partially materialized
+// bookmarks. The first half of this rehearsal runs only the previous code.
+async function upgradeInterruptedImport(oldBinary, oldConnector) {
+  const trial = await testEnv();
+  const path = trial.base + "/connector";
+  const host = trial.base + "/test-host";
+  const ids = (p) => p.evaluate(async () => (await chrome.bookmarks.getChildren("1")).map((n) => n.id));
+  try {
+    await cp(oldConnector, path, { recursive: true });
+    await copyFile(oldBinary, host);
+    await trial.start();
+    const target = await trial.launch("Chrome", path);
+    const edge = await trial.launch("Edge", path);
+    await edge.evaluate(async () => {
+      for (let i = 0; i < 108; i++)
+        await chrome.bookmarks.create({
+          parentId: "1",
+          title: "条目 " + i,
+          url: "https://example.invalid/repeated/" + (i % 9),
+        });
+    });
+    await trial.pair(target, "Chrome");
+    const source = await trial.pair(edge, "Edge");
+    const expected = await tree(edge),
+      sourceIds = await ids(edge);
+    const interrupted = await trial.holdWrite(target, 18);
+    await trial.apply({ kind: "replace", id: source.id });
+    await interrupted.wait();
+    const first = await ids(target);
+    assert.equal(first.length, 18);
+    const originals = await trial.admin("history");
+    assert.equal(originals.length, 2);
+    const links = (await trial.admin("status")).clients.map((c) => c.id);
+    await trial.stop();
+    await interrupted.release();
+    for (const p of [target, edge]) await p.context().close();
+    trial.contexts.clear();
+
+    await rename(path, path + ".old");
+    await cp(extension, path, { recursive: true });
+    await copyFile(root + "/target/debug/test-host", host);
+    await trial.start();
+    const next = await trial.launch("Chrome", path);
+    const origin = await trial.launch("Edge", path);
+    await trial.sync(2, 1, 30000);
+    const status = await waitFor(async () => {
+      const s = await trial.admin("status");
+      return !s.initialSource && s;
+    });
+    assert.deepEqual(
+      status.clients.map((c) => c.id),
+      links,
+    );
+    assert.equal(status.revision, 1);
+    assert.deepEqual(await tree(next), expected);
+    assert.deepEqual(await ids(origin), sourceIds);
+    assert.deepEqual((await ids(next)).slice(0, first.length), first);
+    await waitFor(() =>
+      next.evaluate(
+        async () => !(await chrome.storage.local.getKeys()).some((k) => k.startsWith("journal")),
+      ),
+    );
+    assert.deepEqual(await trial.admin("history"), originals);
+    const receipt = (await trial.admin("activity")).filter((e) => e.kind === "replace");
+    assert.equal(receipt.length, 1);
+    assert(receipt[0].results.every((r) => r.status === "verified"));
+    console.log("0.6 interrupted import resumed from 18/108 with identical IDs, history and pairings");
+    return { retained: first.length, total: expected.length, originals: originals.length };
+  } finally {
+    await trial.close();
+  }
+}
+
 try {
   const run = (file, args, cwd) =>
     execFileSync(file, args, {
@@ -352,6 +425,14 @@ try {
     afterRemove: restored.revision,
     originalTreesRestored: true,
   };
+  if (previous === "0.6.0" && !reloadInPlace) {
+    await close();
+    await e.stop();
+    summary.checks.interruptedImport = await upgradeInterruptedImport(
+      binary + ".old",
+      connector + ".old",
+    );
+  }
   const filename = reloadInPlace ? "upgrade-in-place.json" : "upgrade-v4.json";
   await writeFile(path.join(results, filename), JSON.stringify(summary, null, 2) + "\n");
   console.log("v4 upgrade, add/rename/delete from three sources and original trees passed");

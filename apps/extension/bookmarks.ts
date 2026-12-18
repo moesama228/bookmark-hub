@@ -1,8 +1,12 @@
 import type { Root, Tree, Plan, Binding, Bookmark } from "../../packages/protocol";
+import { Interrupted, replay, same, type Step } from "./projection.ts";
+import { clearJournal, createdIds, cursor, journalHeader, record, savedPlan } from "./journal.ts";
+import { checkPath, watchWrites } from "./writeGuard.ts";
+
 type Native = chrome.bookmarks.BookmarkTreeNode;
 export type Scope = Root & { path: string };
 export class RootChanged extends Error {}
-export class Interrupted extends Error {}
+export { Interrupted, same };
 
 const rootInfo = (node: Native): Root => ({
   id: node.id,
@@ -23,7 +27,7 @@ export async function scopes(): Promise<Scope[]> {
   return list;
 }
 
-export async function read(scope: Root, previous: string[] = []) {
+export async function read(scope: Root, previous: string[] = [], path?: Native[]) {
   const [top] = await chrome.bookmarks.getTree();
   const all = new Set<string>();
   let root: Root | undefined;
@@ -31,7 +35,8 @@ export async function read(scope: Root, previous: string[] = []) {
   function visit(n: Native, parent?: string, prefix = "") {
     all.add(n.id);
     if (n.id === scope.id) {
-      if (n.unmodifiable) throw new RootChanged();
+      if (n.unmodifiable || n.url !== undefined) throw new RootChanged();
+      path?.push(n);
       root = { ...rootInfo(n), path: prefix + (n.title || "未命名文件夹") };
       for (const child of n.children || []) visit(child, "");
     } else if (parent !== undefined) {
@@ -40,9 +45,13 @@ export async function read(scope: Root, previous: string[] = []) {
       if (n.url !== undefined) entry.url = n.url;
       tree.push(entry);
       for (const child of n.children || []) visit(child, n.id);
-    } else
+    } else {
+      const ancestor = path && !root && n.id !== top.id;
+      if (ancestor) path.push(n);
       for (const child of n.children || [])
         visit(child, undefined, n.id === top.id ? "" : prefix + (n.title || "未命名文件夹") + " / ");
+      if (ancestor && !root) path.pop();
+    }
   }
   visit(top);
   if (!root || root.folderType !== scope.folderType || root.syncing !== scope.syncing)
@@ -51,191 +60,167 @@ export async function read(scope: Root, previous: string[] = []) {
   const outside = previous.filter((id) => !seen.has(id) && all.has(id));
   return { tree, root, outside };
 }
-export function same(a: Tree, b: Tree) {
-  return (
-    a.length === b.length &&
-    a.every((v, i) => {
-      const w = b[i];
-      return v.id === w.id && v.parent === w.parent && v.title === w.title && v.url === w.url;
-    })
-  );
-}
-
-export type Journal = {
-  plan: Plan;
+// Full comparisons bound the interval between verified batches. The local
+// path check and the durable ID checkpoint still run for every mutation.
+const verifyEvery = 48;
+const progressInterval = 250;
+type Progress = {
   current: Tree;
   bindings: Binding;
   done: number;
-  created?: [string, string];
+  total: number;
+  seconds?: number;
 };
-type Step =
-  | { type: "create"; target: Bookmark; parent: string }
-  | { type: "update"; id: string; title: string; url?: string }
-  | { type: "move"; id: string; parent: string; index?: number }
-  | { type: "remove"; id: string };
 
-function siblings(tree: Tree) {
-  const map = new Map<string, Bookmark[]>();
-  for (const item of tree) {
-    if (!map.has(item.parent)) map.set(item.parent, []);
-    map.get(item.parent)!.push(item);
-  }
-  return map;
-}
-
-/** The next operation depends only on the previous verified step. This makes
- * recovery after a crash between browser mutation and storage.set deterministic. */
-export function nextStep(j: Journal): Step | undefined {
-  const { plan, current, bindings } = j;
-  const byCanonical = new Map(current.map((n) => [bindings[n.id], n]));
-  const keep = new Set(plan.target.map((n) => n.id));
-  for (const t of plan.target) {
-    const node = byCanonical.get(t.id);
-    const parent = t.parent ? byCanonical.get(t.parent)!.id : "";
-    if (!node) return { type: "create", target: t, parent };
-    if ((t.url === undefined) !== (node.url === undefined)) throw new Interrupted();
-    if (node.parent !== parent) return { type: "move", id: node.id, parent };
-    if (node.title !== t.title || node.url !== t.url)
-      return { type: "update", id: node.id, title: t.title, url: t.url };
-  }
-  // Never issue a recursive delete. A newly inserted child makes remove()
-  // fail safely even if another writer races the final read.
-  for (let i = current.length - 1; i >= 0; i--) {
-    const n = current[i];
-    if (!keep.has(bindings[n.id])) return { type: "remove", id: n.id };
-  }
-  const before = siblings(current);
-  for (const [parent, list] of siblings(plan.target)) {
-    const local = parent ? byCanonical.get(parent)!.id : "";
-    const actual = before.get(local)!;
-    for (const [index, n] of list.entries()) {
-      if (bindings[actual[index].id] !== n.id) {
-        // Fix prefixes left-to-right. Moving backwards avoids Chromium's
-        // destination-index adjustment for same-folder forward moves.
-        return { type: "move", id: byCanonical.get(n.id)!.id, parent: local, index };
-      }
-    }
-  }
-}
-
-async function perform(scope: Root, step: Step) {
+async function perform(step: Step, local: Map<string, string>) {
   switch (step.type) {
     case "create": {
-      const { title, url } = step.target;
-      const result = await chrome.bookmarks.create({
-        parentId: step.parent || scope.id,
+      const { title, url, parent } = step.item;
+      return chrome.bookmarks.create({
+        parentId: local.get(parent)!,
         title,
         ...(url === undefined ? {} : { url }),
       });
-      return result.id;
     }
     case "move":
-      await chrome.bookmarks.move(step.id, {
-        parentId: step.parent || scope.id,
+      return chrome.bookmarks.move(local.get(step.id)!, {
+        parentId: local.get(step.parent)!,
         ...(step.index === undefined ? {} : { index: step.index }),
       });
-      break;
-    case "update":
-      await chrome.bookmarks.update(step.id, {
-        title: step.title,
-        ...(step.url === undefined ? {} : { url: step.url }),
-      });
-      break;
+    case "update": {
+      const { id, title, url } = step.item;
+      return chrome.bookmarks.update(local.get(id)!, { title, ...(url === undefined ? {} : { url }) });
+    }
     case "remove":
-      await chrome.bookmarks.remove(step.id);
-      break;
+      // Never delete a subtree: a new child makes the browser reject remove.
+      await chrome.bookmarks.remove(local.get(step.id)!);
+      return;
   }
-}
-
-function advance(j: Journal, step: Step, actual: Tree, newId?: string): Journal {
-  const lists = siblings(j.current);
-  const bindings = { ...j.bindings };
-  const insert = (n: Bookmark, pos?: number) => {
-    const list = lists.get(n.parent) || [];
-    list.splice(pos ?? list.length, 0, n);
-    lists.set(n.parent, list);
-  };
-  if (step.type === "create") {
-    const added = actual.filter((n) => !Object.hasOwn(bindings, n.id));
-    if (added.length !== 1 || (newId && added[0].id !== newId)) throw new Interrupted();
-    const id = added[0].id;
-    insert({ ...step.target, parent: step.parent, id });
-    bindings[id] = step.target.id;
-  } else {
-    const n = j.current.find((n) => n.id === step.id)!;
-    const list = lists.get(n.parent)!;
-    const i = list.indexOf(n);
-    if (step.type === "update") list[i] = { ...n, title: step.title, url: step.url };
-    else {
-      list.splice(i, 1);
-      if (step.type === "move") insert({ ...n, parent: step.parent }, step.index);
-      else delete bindings[n.id];
-    }
-  }
-  const expected: Tree = [];
-  function visit(parent: string) {
-    for (const n of lists.get(parent) || []) {
-      expected.push(n);
-      visit(n.id);
-    }
-  }
-  visit("");
-  if (!same(expected, actual)) throw new Interrupted();
-  return { plan: j.plan, current: actual, bindings, done: j.done + 1 };
 }
 
 export async function execute(
   scope: Root,
-  plan: Plan,
+  incoming: Plan,
   canWrite: () => boolean,
-  progress?: (j: Journal) => void,
+  progress?: (j: Progress) => void,
 ) {
-  let lastProgress = Date.now();
-  const stored = (await chrome.storage.local.get("journal")).journal as Journal | undefined;
-  const retry = stored?.plan.id === plan.id;
-  let j: Journal = retry ? stored : { plan, current: plan.from, bindings: plan.bindings, done: 0 };
-  if (!retry) await chrome.storage.local.set({ journal: j });
-  // Check the scope *after* persisting the checkpoint. A bookmark could have
-  // been dragged out of the selected folder while storage was writing.
+  const stored = await journalHeader();
+  const retry = stored?.plan.id === incoming.id ? stored : undefined;
+  const legacy = retry && retry.format === undefined ? retry : undefined;
+  const plan = legacy
+    ? { ...legacy.plan, from: legacy.current, bindings: legacy.bindings }
+    : retry
+      ? await savedPlan(retry)
+      : incoming;
+  const j = retry?.format === 2 ? retry : cursor(plan.id);
+  const { steps, state, bindings, local, advance, matches } = replay(
+    plan,
+    scope.id,
+    j.done,
+    await createdIds(j, plan),
+  );
+  if (!retry) {
+    if (stored) await clearJournal(stored);
+    await chrome.storage.local.set({ journalPlan: plan, journal: j });
+  }
+  const path: Native[] = [];
+  const guard = steps.length > j.done ? watchWrites() : undefined;
   async function readCurrent() {
-    const snapshot = await read(scope);
+    guard?.reset();
+    path.length = 0;
+    const snapshot = await read(scope, [], path);
     if (plan.restorePath !== undefined && plan.restorePath !== snapshot.root.path)
       throw new Interrupted();
     return snapshot.tree;
   }
-  let actual = await readCurrent();
-  if (!retry && !same(actual, plan.from)) {
-    await chrome.storage.local.remove("journal");
-    return { type: "stale", id: plan.id };
+  async function verify() {
+    const tree = await readCurrent();
+    if (!matches(tree) || guard?.invalidated()) throw new Interrupted();
+    return tree;
   }
-  for (;;) {
-    if (!canWrite()) return;
-    const step = nextStep(j);
-    if (!step) {
-      if (!same(j.current, actual)) throw new Interrupted();
-      return { type: "ack", id: plan.id, tree: actual, bindings: j.bindings };
-    }
-    let newId = j.created?.[0];
-    if (same(j.current, actual)) {
-      // The API returned an ID but the item has since disappeared. Never
-      // repeat that creation without reviewing the intervening edit.
-      if (j.created) throw new Interrupted();
-      newId = await perform(scope, step);
-      if (newId && step.type === "create") {
-        j.created = [newId, step.target.id];
-        await chrome.storage.local.set({ journal: j });
+  try {
+    let actual = await readCurrent();
+    if (!matches(actual)) {
+      if (!retry) {
+        await clearJournal(j);
+        return { type: "stale", id: plan.id };
       }
-      actual = await readCurrent();
+      // A crash may leave exactly one browser mutation ahead of the cursor.
+      // Adopt it only when the entire projected tree, including order, matches.
+      const step = steps[j.done];
+      if (!step) throw new Interrupted();
+      let id: string | undefined;
+      if (step.type === "create") {
+        const added = actual.filter((n) => !Object.hasOwn(bindings, n.id));
+        if (added.length !== 1) throw new Interrupted();
+        id = added[0].id;
+        if (legacy?.created && (legacy.created[0] !== id || legacy.created[1] !== step.item.id))
+          throw new Interrupted();
+      } else if (legacy?.created) throw new Interrupted();
+      advance(step, id);
+      if (!matches(actual)) throw new Interrupted();
+      await record(j, id, legacy ? plan : undefined);
+      actual = await verify();
+    } else if (legacy) {
+      if (legacy.created) throw new Interrupted();
+      await chrome.storage.local.set({ journalPlan: plan, journal: j });
+      actual = await verify();
     }
-    // If the operation already ran before a crash, only an exact one-step
-    // match may update the journal. Ambiguous writes stop here for review.
-    j = advance(j, step, actual, newId);
-    await chrome.storage.local.set({ journal: j });
-    if (progress && canWrite() && Date.now() - lastProgress >= 500) {
-      progress(j);
-      lastProgress = Date.now();
+
+    if (!guard) return canWrite() ? { type: "ack", id: plan.id, tree: actual, bindings } : undefined;
+    const start = performance.now(),
+      offset = j.done;
+    let lastProgress = start;
+    while (j.done < steps.length) {
+      if (!canWrite()) return;
+      const step = steps[j.done];
+      await checkPath(step, state, local, path);
+      if (guard.invalidated()) actual = await verify();
+      if (!canWrite()) return;
+      const key = "item" in step ? step.item.id : step.id;
+      const notice = guard.expect(step.type, local.get(key));
+      const result = await perform(step, local);
+      const id = step.type === "create" ? result?.id : undefined;
+      advance(step, id);
+      // Persist before yielding to any further reads, even on pause/disconnect.
+      await record(j, id);
+      if (step.type !== "remove") {
+        const item = state.nodes.get(key)!;
+        if (
+          !result ||
+          result.id !== local.get(key) ||
+          (notice.id !== undefined && notice.id !== result.id) ||
+          result.title !== item.title ||
+          result.url !== item.url ||
+          result.parentId !== local.get(item.parent) ||
+          (result.index !== undefined && state.children.get(item.parent)![result.index] !== key)
+        )
+          throw new Interrupted();
+        notice.id = result.id;
+      }
+      if (!canWrite()) return;
+      const now = performance.now();
+      const publish = progress && j.done < steps.length && now - lastProgress >= progressInterval;
+      if (guard.invalidated() || j.done % verifyEvery === 0 || j.done === steps.length || publish) {
+        actual = await verify();
+        if (progress && publish && canWrite()) {
+          const seconds = Math.ceil(
+            ((now - start) * (steps.length - j.done)) / (j.done - offset) / 1000,
+          );
+          progress({
+            current: actual,
+            bindings: { ...bindings },
+            done: j.done,
+            total: steps.length,
+            seconds,
+          });
+          lastProgress = now;
+        }
+      }
     }
-    // Use a fresh precondition after the asynchronous checkpoint.
-    actual = await readCurrent();
+    if (!canWrite()) return;
+    return { type: "ack", id: plan.id, tree: actual, bindings };
+  } finally {
+    guard?.close();
   }
 }
