@@ -2,6 +2,7 @@
   "extends": "./.wxt/tsconfig.json",
   "compilerOptions": {
     "strict": true,
+    "noUncheckedIndexedAccess": false,
     "types": ["chrome", "node"],
     "noEmit": true,
     "skipLibCheck": true,
