@@ -15,6 +15,19 @@ try {
     }
     const root = await seed(page, 12, name);
     await pair(page, name, root);
+    assert.equal(await page.innerText("#browser"), name);
+    await page.getByRole("heading", { name: "待合并" }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "立即核对" }).count(), 0);
+    assert(await page.getByRole("button", { name: "打开 Bookmark Hub" }).isVisible());
+    if (name === "Chrome") {
+      // The headless test host has no desktop window. Offer a manual way back.
+      const before = await tree(page);
+      const activity = await admin("activity");
+      await page.getByRole("button", { name: "打开 Bookmark Hub" }).press("Enter");
+      await page.getByRole("alert").filter({ hasText: "菜单栏" }).waitFor();
+      assert.deepEqual(await tree(page), before);
+      assert.deepEqual(await admin("activity"), activity);
+    }
   }
   const before = await Promise.all(pages.map((p) => tree(p)));
   const s = await admin("status");
@@ -25,6 +38,11 @@ try {
   await admin("apply", { operation, stamp: preview.stamp });
   let status = await sync();
   await consistent(pages);
+  for (const page of pages) {
+    await page.getByRole("button", { name: "立即核对" }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "打开 Bookmark Hub" }).count(), 0);
+    assert.equal(await page.getByRole("alert").count(), 0);
+  }
   console.log("Merged three profiles", status.revision);
   const mutate = async (page, fn) => {
     await page.evaluate(fn);

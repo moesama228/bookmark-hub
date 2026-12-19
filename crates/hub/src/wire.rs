@@ -102,6 +102,7 @@ struct Checkpoint {
 #[serde(tag = "type", rename_all = "camelCase")]
 enum Input {
     Ping,
+    OpenDesktop,
     Snapshot {
         journal: Option<Uuid>,
         root: Root,
@@ -223,6 +224,9 @@ impl Core {
             "client":c.summary(true,self.state.paused,self.state.revision),
             "planId":c.plan.as_ref().map(|p|p.id),"revision":self.state.revision
         });
+        if kind == "ready" {
+            reply["canOpenDesktop"] = json!(true);
+        }
         if matches!(kind, "ready" | "scan" | "state" | "acked")
             && self.state.seed.is_none()
             && c.plan.is_none()
@@ -238,7 +242,15 @@ impl Core {
         Ok(reply)
     }
     fn receive(&mut self, id: Uuid, session: Uuid, input: Input) -> Result<Value> {
-        self.check(id, session)?;
+        let client = self.check(id, session)?;
+        // A window request must never enter the snapshot or receipt path.
+        if matches!(input, Input::OpenDesktop) {
+            let accepted = client.status(true, self.state.paused, self.state.revision) == "pending"
+                && client.verification_error.is_none()
+                && !*self.stopping.borrow()
+                && self.open_requests.send(()).is_ok();
+            return Ok(json!({"type":"desktop", "accepted":accepted}));
+        }
         if matches!(input, Input::Ping) {
             return self.info(id, session, "pong");
         }
@@ -513,7 +525,7 @@ impl Core {
                     ),
                 }
             }
-            Input::Ping => unreachable!(),
+            Input::Ping | Input::OpenDesktop => unreachable!(),
         }
         // Re-read the source after the final target acknowledgement. Edits
         // made during a long write must not be treated as a normal sync.
@@ -1640,8 +1652,7 @@ mod lifecycle_tests {
             .unwrap();
     }
 
-    #[test]
-    fn wake_rechecks_live_clients_without_unpausing_or_creating_a_manual_scan() {
+    fn pending_client() -> (Hub, Uuid, Uuid, watch::Receiver<u64>) {
         let hub = Hub::open(":memory:").unwrap();
         let code = hub.action(Action::Code).unwrap();
         let root = Root {
@@ -1652,7 +1663,7 @@ mod lifecycle_tests {
             folder_type: None,
         };
         let session = Uuid::new_v4();
-        let (id, mut tick) = {
+        let (id, tick) = {
             let mut c = hub.lock().unwrap();
             let auth = c
                 .pair(Pair {
@@ -1692,6 +1703,45 @@ mod lifecycle_tests {
             hub.action(Action::Status).unwrap()["clients"][0]["status"],
             "pending"
         );
+        (hub, id, session, tick)
+    }
+
+    #[test]
+    fn open_desktop_only_for_current_pending_session_without_sync_or_log() {
+        let (hub, id, session, tick) = pending_client();
+        let mut requests = hub.open_requests().unwrap();
+        let input = || serde_json::from_value(json!({"type":"openDesktop"})).unwrap();
+        let activity = || {
+            hub.action(Action::Activity {
+                query: String::new(),
+            })
+            .unwrap()
+        };
+        let before = activity();
+        let status = hub.action(Action::Status).unwrap();
+        assert!(
+            hub.lock()
+                .unwrap()
+                .receive(id, Uuid::new_v4(), input())
+                .is_err()
+        );
+        assert!(!requests.has_changed().unwrap());
+        let reply = hub.lock().unwrap().receive(id, session, input()).unwrap();
+        assert_eq!(reply, json!({"type":"desktop","accepted":true}));
+        assert!(requests.has_changed().unwrap());
+        requests.borrow_and_update();
+        assert!(!tick.has_changed().unwrap());
+        assert_eq!(activity(), before);
+        assert_eq!(hub.action(Action::Status).unwrap(), status);
+        hub.lock().unwrap().state.clients[0].active = true;
+        let reply = hub.lock().unwrap().receive(id, session, input()).unwrap();
+        assert_eq!(reply["accepted"], false);
+        assert!(!requests.has_changed().unwrap());
+    }
+
+    #[test]
+    fn wake_rechecks_live_clients_without_unpausing_or_creating_a_manual_scan() {
+        let (hub, id, session, mut tick) = pending_client();
         let log = hub
             .action(Action::Activity {
                 query: String::new(),

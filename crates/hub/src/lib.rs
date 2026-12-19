@@ -72,6 +72,7 @@ struct Core {
     tick: watch::Sender<u64>,
     indicator: watch::Sender<Indicator>,
     desktop: watch::Sender<()>,
+    open_requests: watch::Sender<()>,
 }
 impl Core {
     #[cfg(test)]
@@ -193,6 +194,7 @@ impl Hub {
             tick: watch::channel(0).0,
             indicator: watch::channel(Indicator::default()).0,
             desktop: watch::channel(()).0,
+            open_requests: watch::channel(()).0,
         };
         core.refresh_indicator();
         Ok(Self(Arc::new(Mutex::new(core))))
@@ -212,6 +214,9 @@ impl Hub {
     /// This stream never requests a connector scan.
     pub fn changes(&self) -> Result<watch::Receiver<()>> {
         Ok(self.lock()?.desktop.subscribe())
+    }
+    pub fn open_requests(&self) -> Result<watch::Receiver<()>> {
+        Ok(self.lock()?.open_requests.subscribe())
     }
     /// Ask the current sockets for fresh snapshots after macOS resumes. Never
     /// resume a user pause, discard a pending plan, or synthesize an edit.

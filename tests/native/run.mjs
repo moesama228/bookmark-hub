@@ -346,6 +346,14 @@ export async function exercise(test) {
     });
     await delay(100);
     assert.equal((await win()).reads, hidden.reads, "hidden window should not read status");
+    const prior = client.count();
+    client.ws.send(JSON.stringify({ type: "openDesktop" }));
+    await waitFor(async () => (await win()).visible);
+    await expect((d) => d.page === "同步概览" && !d.title);
+    assert.equal(client.count(), prior, "opening Hub must not request a scan");
+    assert.equal(await status(), "pending");
+    assert.equal((await action("history")).length, 0);
+    console.log("Connector opened the overview without starting a merge");
     await menu("Chrome");
     await expect(
       (d) =>

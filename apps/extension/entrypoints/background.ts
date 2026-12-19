@@ -10,6 +10,8 @@ import { protocol } from "../../../packages/protocol";
 type Pair = { id: string; name: BrowserName; token: string; root: Root };
 type Incoming = {
   type: string;
+  canOpenDesktop?: boolean;
+  accepted?: boolean;
   client?: Client;
   plan?: Plan;
   planId?: string;
@@ -44,6 +46,8 @@ export default defineBackground(() => {
   let reconnect: ReturnType<typeof setTimeout> | undefined;
   let delay = 1000;
   let connected = false;
+  let canOpenDesktop = false;
+  let desktopReply: ((accepted: boolean) => void) | undefined;
   let pending = false;
   let dirty = false;
   let importing = false;
@@ -63,6 +67,20 @@ export default defineBackground(() => {
     if (socket === ws && connected && socket.readyState === WebSocket.OPEN)
       socket.send(JSON.stringify(data));
   };
+  function openDesktop(): Promise<boolean> {
+    const socket = ws;
+    if (!socket || !connected || !canOpenDesktop || desktopReply) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const timeout = setTimeout(() => finish(false), 3000);
+      const finish = (accepted: boolean) => {
+        clearTimeout(timeout);
+        desktopReply = undefined;
+        resolve(accepted && socket === ws);
+      };
+      desktopReply = finish;
+      send(socket, { type: "openDesktop" });
+    });
+  }
   let lastBadge = "";
   let lastInfo = "";
   const badge = (text: string, color = "#2563eb") => {
@@ -407,6 +425,11 @@ export default defineBackground(() => {
             return;
           }
           accepted = true;
+          canOpenDesktop = data.canOpenDesktop === true;
+        }
+        if (data.type === "desktop") {
+          desktopReply?.(data.accepted === true);
+          return;
         }
         if (data.paused !== undefined) paused = data.paused;
         if (data.client) blocked = !!data.client.issue;
@@ -419,6 +442,7 @@ export default defineBackground(() => {
       socket.onclose = (event) => {
         clearInterval(heartbeat);
         if (ws !== socket) return;
+        desktopReply?.(false);
         connected = false;
         pending = false;
         // The server can close immediately after a real removal. Finish the
@@ -489,6 +513,7 @@ export default defineBackground(() => {
         await pair(message);
       } else {
         const current = ws;
+        desktopReply?.(false);
         pairing = undefined;
         connected = false;
         pending = false;
@@ -521,6 +546,8 @@ export default defineBackground(() => {
       return true;
     }
     const process = async () => {
+      if (msg.type === "openDesktop" && !(await openDesktop()))
+        throw new Error("未能打开窗口，请从 Mac 菜单栏打开 Bookmark Hub。");
       if (msg.type === "pair" || msg.type === "forget") await credentials(msg);
       if (msg.type === "scan") {
         if (!ws) return connect();

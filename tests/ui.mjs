@@ -100,7 +100,14 @@ try {
     await click("连接到 Bookmark Hub", page);
     await ui.locator("dialog").waitFor({ state: "hidden" });
     await ui.locator(".client .pending").first().waitFor();
-    if (!i) await shot("first-client");
+    if (!i) {
+      await shot("first-client");
+      await button("打开 Bookmark Hub", a).waitFor();
+      await shot("connector-pending", a);
+      await a.emulateMedia({ colorScheme: "dark" });
+      await shot("connector-pending-dark", a);
+      await a.emulateMedia({ colorScheme: "light" });
+    }
   }
   await shot("ready");
   await click("预览合并");

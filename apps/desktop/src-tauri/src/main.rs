@@ -158,8 +158,15 @@ fn main() {
             app.manage(lifecycle::Windows::default());
             macos::observe(app.handle());
             menu::install(app.handle())?;
-            // Install both observers before the first connection can publish an issue.
+            // Subscribe before the first connector can request a window.
             if let Some((hub, listener)) = service {
+                let mut requests = hub.open_requests()?;
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    while requests.changed().await.is_ok() {
+                        lifecycle::open(&handle, Some("home"));
+                    }
+                });
                 serve(hub, listener);
             }
             if lifecycle::needs_window(initial.as_ref()) {

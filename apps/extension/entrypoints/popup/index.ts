@@ -71,7 +71,10 @@ async function render() {
     return;
   }
   const c = info?.client;
-  $("check").hidden = !!info?.revokedId;
+  const pending = c?.status === "pending" && !c.verifyFailed && !info?.revokedId;
+  if (!pending && !$("open-hub").hidden) problem("");
+  $("open-hub").hidden = !pending;
+  $("check").hidden = pending || !!info?.revokedId;
   $("status").textContent = info?.revokedId
     ? "已解除配对"
     : c
@@ -93,7 +96,7 @@ async function render() {
     c?.issue?.message ||
     (c?.verifyFailed && "上次回读未通过校验，请重新核对。") ||
     (c?.status === "pending"
-      ? "已配对。请回到桌面应用预览合并。"
+      ? "已配对。请在桌面应用中预览合并，确认后开始同步。"
       : c?.status === "paused"
         ? "在桌面应用恢复同步后将自动核对。"
         : c
@@ -132,6 +135,19 @@ form.addEventListener("submit", async (e) => {
   button.disabled = false;
   button.textContent = "连接到 Bookmark Hub";
 });
+const openHub = $<HTMLButtonElement>("open-hub");
+openHub.onclick = async () => {
+  openHub.disabled = true;
+  openHub.textContent = "正在打开…";
+  const accepted = await request({ type: "openDesktop" });
+  if (openHub.hidden) problem("");
+  if (accepted) {
+    openHub.textContent = "已请求打开";
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+  }
+  openHub.textContent = "打开 Bookmark Hub";
+  openHub.disabled = false;
+};
 $("check").onclick = async () => {
   const btn = $<HTMLButtonElement>("check");
   btn.disabled = true;

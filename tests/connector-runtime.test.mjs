@@ -726,3 +726,65 @@ test("forget while probing discards a late response and cancels retries", async 
   assert.equal(x.timers.size, 0);
   assert.deepEqual(x.storage, {});
 });
+
+test("opening the desktop uses the live pending session without a scan or a storage write", async () => {
+  const x = mock({ pair });
+  await drain();
+  assert((await x.message("openDesktop")).error);
+  const socket = x.sockets[0];
+  socket.open();
+  const pending = { ...client, status: "pending", active: false };
+  socket.message({ type: "ready", client: pending, canOpenDesktop: true });
+  await drain();
+  socket.message({ type: "state", client: pending });
+  await drain();
+  const count = socket.sent.length;
+  const writes = x.writes.length;
+  const opened = x.message("openDesktop");
+  await drain();
+  assert.deepEqual(socket.sent.slice(count), [{ type: "openDesktop" }]);
+  socket.message({ type: "desktop", accepted: true });
+  assert((await opened).ok);
+  await drain();
+  assert.equal(x.writes.length, writes);
+  assert.deepEqual(x.storage.info.client, pending);
+  const rejected = x.message("openDesktop");
+  socket.message({ type: "desktop", accepted: false });
+  assert.match((await rejected).error, /菜单栏/);
+  const disconnected = x.message("openDesktop");
+  socket.close();
+  assert.match((await disconnected).error, /菜单栏/);
+  assert.deepEqual(x.storage.pair, pair);
+});
+
+test("older Hubs get no unknown command and unanswered window requests can be retried", async () => {
+  for (const supported of [false, true]) {
+    const x = mock({ pair });
+    await drain();
+    const socket = x.sockets[0];
+    socket.open();
+    socket.message({
+      type: "ready",
+      client: { ...client, status: "pending", active: false },
+      ...(supported ? { canOpenDesktop: true } : {}),
+    });
+    await drain();
+    const count = socket.sent.length;
+    const request = x.message("openDesktop");
+    if (supported) {
+      assert((await x.message("openDesktop")).error);
+      const timeout = [...x.timers].find((t) => t.ms === 3000);
+      assert(timeout);
+      timeout.fn();
+    }
+    assert.match((await request).error, /菜单栏/);
+    assert.equal(socket.sent.length, count + Number(supported));
+    if (supported) {
+      const retry = x.message("openDesktop");
+      socket.message({ type: "desktop", accepted: true });
+      assert((await retry).ok);
+    }
+    assert.equal(socket.readyState, 1);
+    assert.deepEqual(x.storage.pair, pair);
+  }
+});
