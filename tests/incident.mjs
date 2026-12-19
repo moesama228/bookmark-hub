@@ -1,5 +1,5 @@
 // Reproduce two identical deletions with opposite decisions in disposable profiles.
-import { testEnv, waitFor, results, tree } from "./harness.mjs";
+import { legacySnapshots, historyRows, testEnv, waitFor, results, tree } from "./harness.mjs";
 import { uiServer } from "./ui-server.mjs";
 import { AxeBuilder } from "@axe-core/playwright";
 import assert from "node:assert/strict";
@@ -183,8 +183,10 @@ try {
   // Only discard synthetic association metadata to emulate the previous schema.
   await e.stop();
   assert(e.base.startsWith(results + "/isolated-"));
+  legacySnapshots(e);
   const db = new DatabaseSync(e.base + "/state.test.sqlite");
-  const records = (d, t) => d.prepare("SELECT * FROM " + t + " ORDER BY rowid").all();
+  const records = (d, t) =>
+    t === "history" ? historyRows(d) : d.prepare("SELECT * FROM " + t + " ORDER BY rowid").all();
   const tables = ["activity", "delivery", "history", "snapshot_source"];
   const exact = tables.map((t) => records(db, t));
   db.exec("DROP TABLE activity_link; PRAGMA user_version=3;");

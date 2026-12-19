@@ -472,7 +472,7 @@ pub fn import_history(db: &Connection, s: &State) -> Result<()> {
         let rev = row.get::<_, u64>(1)?;
         let label = row.get::<_, String>(2)?;
         let mut e = Event::new(row.get(0)?, rev + 1, "legacy", &label, "旧版书签变更");
-        let prev = serde_json::from_str::<Tree>(&row.get::<_, String>(3)?)
+        let prev = crate::snapshots::decode(row.get_ref(3)?)
             .ok()
             .filter(|t| sync_engine::validate(t).is_ok());
         if let (Some(a), Some((r, b))) = (&prev, &next)

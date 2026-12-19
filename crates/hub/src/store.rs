@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use sync_engine::{Tree, validate};
 
-use crate::activity;
+use crate::{activity, snapshots};
 pub struct Store(pub(crate) Connection);
 
 impl Store {
@@ -13,7 +13,7 @@ impl Store {
         let mut conn = Connection::open(path)?;
         conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        ensure!(version <= 5, "数据库版本过高，请更新应用");
+        ensure!(version <= 6, "数据库版本过高，请更新应用");
         // Take a consistent, independent pre-upgrade copy before adding metadata. Existing
         // history IDs, contents, timestamps and pinned flags remain untouched.
         if (1..4).contains(&version) && path != Path::new(":memory:") {
@@ -71,10 +71,12 @@ impl Store {
         } else if version == 3 {
             activity::link_v3(&tx, &state)?;
         }
-        if version < 4 {
-            tx.execute_batch("PRAGMA user_version=4;")?;
-        }
+        let compact = version < 6 && snapshots::migrate(&tx)?;
         tx.commit()?;
+        // Failure to shrink a file (e.g. low disk space) leaves reusable pages.
+        if compact {
+            let _ = conn.execute_batch("VACUUM");
+        }
         Ok((Self(conn), state))
     }
 
@@ -189,10 +191,15 @@ impl Store {
             [serde_json::to_string(state)?],
         )?;
         for s in snapshots {
-            tx.execute("INSERT INTO history(ts,revision,label,tree,delta,pinned) VALUES(?1,?2,?3,?4,?5,?6)",
-                params![now,s.revision,s.label,serde_json::to_string(&s.tree)?,serde_json::to_string(&s.delta)?,s.pinned])?;
+            let raw = serde_json::to_string(&s.tree)?;
+            let len = raw.len();
+            // A deleted archive can include the highest rowid. Never reuse it.
+            tx.execute("INSERT INTO history(id,ts,revision,label,tree,delta,pinned)
+                VALUES(max(coalesce((SELECT max(id) FROM history),0),coalesce((SELECT max(last_snapshot) FROM cycles),0))+1,?,?,?,?,?,?)",
+                params![now,s.revision,s.label,snapshots::pack(raw),serde_json::to_string(&s.delta)?,s.pinned])?;
+            let id = tx.last_insert_rowid();
+            snapshots::index(&tx, id, &s.tree, len)?;
             if let Some(source) = &s.source {
-                let id = tx.last_insert_rowid();
                 tx.execute(
                     "INSERT INTO snapshot_source VALUES(?,?)",
                     params![id, serde_json::to_string(source)?],
@@ -200,11 +207,6 @@ impl Store {
             }
         }
         let reset = log.event.as_ref().is_some_and(|e| e.kind == "reset");
-        // A v4 application must never resume an unfinished replacement or
-        // silently discard cycle boundaries. Plain upgrades remain compatible.
-        if reset || state.seed.is_some() {
-            tx.execute_batch("PRAGMA user_version=5;")?;
-        }
         if !snapshots.is_empty() && !reset {
             tx.execute("DELETE FROM history WHERE id>(SELECT coalesce(max(last_snapshot),0) FROM cycles) AND pinned=0 AND id NOT IN
                    (SELECT id FROM history WHERE pinned=0 ORDER BY id DESC LIMIT 20)
@@ -230,9 +232,8 @@ impl Store {
     }
     pub fn history(&self) -> Result<Value> {
         let mut stmt = self.0.prepare(
-            "SELECT h.id,ts,revision,label,delta,pinned,source,json_array_length(tree),
-        (SELECT count(*) FROM json_each(h.tree) n WHERE (n.value->>'url') IS NULL), (SELECT count(*)+1 FROM cycles WHERE last_snapshot<h.id)
-        FROM history h LEFT JOIN snapshot_source USING(id) ORDER BY h.id DESC",
+            "SELECT h.id,ts,revision,label,delta,pinned,source,nodes,folders, (SELECT count(*)+1 FROM cycles WHERE last_snapshot<h.id)
+        FROM history h JOIN snapshot_stats ON snapshot_id=h.id LEFT JOIN snapshot_source USING(id) ORDER BY h.id DESC",
         )?;
         let mut rows = stmt.query([])?;
         let mut entries = vec![];
@@ -258,10 +259,10 @@ impl Store {
         )?)
     }
     pub fn load(&self, id: u64) -> Result<(Tree, Option<Source>)> {
-        let (data,pinned,source):(String,bool,Option<String>)=self.0.query_row(
+        let (data,pinned,source):(rusqlite::types::Value,bool,Option<String>)=self.0.query_row(
             "SELECT tree,pinned,source FROM history LEFT JOIN snapshot_source USING(id) WHERE history.id=?",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
         ensure!(pinned == source.is_some(), "无法确定备份来源，已停止恢复");
-        let tree: Tree = serde_json::from_str(&data)?;
+        let tree = snapshots::decode((&data).into())?;
         validate(&tree)?;
         Ok((tree, source.map(|s| serde_json::from_str(&s)).transpose()?))
     }

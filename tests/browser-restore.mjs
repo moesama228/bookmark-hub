@@ -1,4 +1,4 @@
-import { testEnv, waitFor, tree, results } from "./harness.mjs";
+import { legacySnapshots, historyRows, testEnv, waitFor, tree, results } from "./harness.mjs";
 import { uiServer } from "./ui-server.mjs";
 import { AxeBuilder } from "@axe-core/playwright";
 import assert from "node:assert/strict";
@@ -81,8 +81,9 @@ try {
   if (legacy) {
     await e.stop();
     assert(e.base.startsWith(results + "/isolated-"));
+    legacySnapshots(e);
     const db = new DatabaseSync(e.base + "/state.test.sqlite");
-    const rows = (conn) => conn.prepare("SELECT * FROM history ORDER BY id").all();
+    const rows = historyRows;
     const before = rows(db);
     const state = JSON.parse(db.prepare("SELECT data FROM state").get().data);
     for (const c of state.clients) {

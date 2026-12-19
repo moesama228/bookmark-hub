@@ -1,4 +1,4 @@
-import { testEnv, waitFor, results, tree } from "./harness.mjs";
+import { legacySnapshots, historyRows, testEnv, waitFor, results, tree } from "./harness.mjs";
 import { uiServer } from "./ui-server.mjs";
 import { AxeBuilder } from "@axe-core/playwright";
 import assert from "node:assert/strict";
@@ -228,6 +228,7 @@ try {
   const native = await scopes();
   await e.stop();
   assert(e.base.startsWith(results + "/isolated-"));
+  legacySnapshots(e);
   const db = new DatabaseSync(e.base + "/state.test.sqlite");
   const data = db.prepare("SELECT * FROM history ORDER BY id").all();
   const sources = db.prepare("SELECT * FROM snapshot_source ORDER BY id").all();
@@ -238,8 +239,8 @@ try {
   assert.equal(copies.length, 1);
   for (const name of [copies[0], "state.test.sqlite"]) {
     const check = new DatabaseSync(e.base + "/" + name, { readOnly: true, timeout: 5000 });
-    assert.equal(check.prepare("PRAGMA user_version").get().user_version, name === copies[0] ? 2 : 4);
-    assert.deepEqual(check.prepare("SELECT * FROM history ORDER BY id").all(), data);
+    assert.equal(check.prepare("PRAGMA user_version").get().user_version, name === copies[0] ? 2 : 6);
+    assert.deepEqual(historyRows(check), data);
     assert.deepEqual(check.prepare("SELECT * FROM snapshot_source ORDER BY id").all(), sources);
     check.close();
   }

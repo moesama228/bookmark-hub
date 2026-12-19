@@ -2,6 +2,7 @@ mod activity;
 mod admin;
 mod archives;
 mod browser;
+mod snapshots;
 use activity::{Batch, Event, Receipt};
 mod model;
 mod setup;

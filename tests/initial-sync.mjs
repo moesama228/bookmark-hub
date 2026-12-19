@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { AxeBuilder } from "@axe-core/playwright";
-import { testEnv, browsers, results, tree, consistent, waitFor, seed } from "./harness.mjs";
+import {
+  legacySnapshots,
+  testEnv,
+  browsers,
+  results,
+  tree,
+  consistent,
+  waitFor,
+  seed,
+} from "./harness.mjs";
 import { uiServer } from "./ui-server.mjs";
 
 const env = await testEnv();
@@ -165,6 +174,20 @@ try {
   await env.sync(2, 2);
   assert.deepEqual(await tree(chromePage), previous);
   assert.deepEqual(await consistent([edge, ego]), joined);
+  // Reopen a v5 fixture with both archived and live history after a restore.
+  const priorHistory = await history();
+  const priorEvents = await env.admin("activity");
+  const inspectAll = () =>
+    Promise.all(priorHistory.map((h) => env.admin("inspect", { snapshot: h.id })));
+  const priorContents = await inspectAll();
+  await env.stop();
+  legacySnapshots(env);
+  await env.start();
+  await env.sync(2, 2, 30000);
+  assert.deepEqual(await history(), priorHistory);
+  assert.deepEqual(await inspectAll(), priorContents);
+  assert.deepEqual(await env.admin("activity"), priorEvents);
+  console.log("v5 migration preserved every tree, snapshot, log and receipt across both rounds");
   assert.deepEqual(errors, []);
   console.log("Bidirectional editing, single-target rollback and accessibility checks passed");
 } finally {

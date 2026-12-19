@@ -1345,3 +1345,70 @@ fn rejected_backup_insert_does_not_start_a_replacement_or_revoke_pairings() {
                 .all(|c| !c.active && c.plan.is_none())
     );
 }
+
+#[test]
+fn archive_compresses_legacy_and_new_snapshots_without_changing_trees() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("test.sqlite");
+    let (mut s, _, _) = configured(993);
+    s.tree[0].title = "收藏 📚".into();
+    let raw = serde_json::to_string(&s.tree).unwrap();
+    let delta = serde_json::to_string(&sync_engine::Delta::default()).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE history(id INTEGER PRIMARY KEY,ts INTEGER,revision INTEGER,label TEXT,tree TEXT,delta TEXT,pinned INTEGER); PRAGMA user_version=5;").unwrap();
+    db.execute(
+        "INSERT INTO history VALUES(8,12,1,'old',?,?,0)",
+        [&raw, &delta],
+    )
+    .unwrap();
+    db.execute_batch("CREATE TRIGGER fail_migration BEFORE UPDATE ON history BEGIN SELECT RAISE(ABORT,'disk full'); END;").unwrap();
+    assert!(Store::open(&path).is_err());
+    assert_eq!(
+        db.query_row("pragma user_version", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        5
+    );
+    assert_eq!(
+        db.query_row("select tree from history", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        raw
+    );
+    db.execute_batch("DROP TRIGGER fail_migration").unwrap();
+    drop(db);
+    let (mut store, _) = Store::open(&path).unwrap();
+    store
+        .save(
+            &s,
+            &[Snapshot {
+                revision: 2,
+                label: "new".into(),
+                tree: s.tree.clone(),
+                pinned: false,
+                source: None,
+                delta: Default::default(),
+            }],
+            13,
+        )
+        .unwrap();
+    drop(store);
+    let (store, state) = Store::open(&path).unwrap();
+    assert_eq!(state.tree, s.tree);
+    for id in [8, 9] {
+        let packed = store
+            .0
+            .query_row("SELECT tree FROM history WHERE id=?", [id], |r| {
+                r.get::<_, Vec<u8>>(0)
+            })
+            .unwrap();
+        println!("snapshot bytes {} -> {}", raw.len(), packed.len());
+        assert!(packed.len() < raw.len() / 2);
+        assert_eq!(store.snapshot(id).unwrap(), s.tree);
+    }
+    assert_eq!(store.history().unwrap()[0]["count"], 993);
+    store
+        .0
+        .execute("UPDATE history SET tree=x'789C' WHERE id=8", [])
+        .unwrap();
+    assert!(store.snapshot(8).is_err());
+    assert_eq!(store.snapshot(9).unwrap(), s.tree);
+}

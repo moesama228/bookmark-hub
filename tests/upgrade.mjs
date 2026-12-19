@@ -11,6 +11,7 @@ import {
   browsers,
   testEnv,
   withTestState,
+  historyRows,
   assertTestConnector,
   extension,
   identity,
@@ -113,16 +114,16 @@ async function checkOriginalPages() {
     }),
   );
 }
-function audit() {
+function audit(schema = 6) {
   return withTestState(e, (db) => {
-    assert.equal(db.prepare("PRAGMA user_version").get().user_version, 4);
+    assert.equal(db.prepare("PRAGMA user_version").get().user_version, schema);
     assert.equal(db.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
     assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
     const saved = JSON.parse(db.prepare("SELECT data FROM state").get().data);
     for (const c of saved.clients) delete c.checked;
     const tables = {};
     for (const table of ["activity", "activity_link", "history", "snapshot_source", "delivery"]) {
-      const rows = db.prepare("SELECT * FROM " + table).all();
+      const rows = table === "history" ? historyRows(db) : db.prepare("SELECT * FROM " + table).all();
       tables[table] = { count: rows.length, sha256: hash(rows) };
     }
     return { state: hash(saved), tables };
@@ -310,7 +311,7 @@ try {
   }
   await close();
   await e.stop();
-  const original = audit();
+  const original = audit(4);
   summary.before = original.tables;
   console.log(previous, "created two unrelated deletion incidents with different choices", links.length);
   await rename(binary, binary + ".old");

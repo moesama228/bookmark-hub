@@ -1384,6 +1384,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "miniz_oxide 0.9.1",
  "rand",
  "rusqlite",
  "serde",

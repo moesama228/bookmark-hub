@@ -8,6 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import path from "node:path";
 import os from "node:os";
 import assert from "node:assert/strict";
+import { inflateSync } from "node:zlib";
 import { DatabaseSync } from "node:sqlite";
 
 export const root = path.resolve(import.meta.dirname, "..");
@@ -21,6 +22,32 @@ export const origin = "http://127.0.0.1:" + port;
 export const version = JSON.parse(await readFile(root + "/package.json", "utf8")).version;
 export const results = path.join(root, "test-results", version);
 export const browsers = ["Chrome", "Edge", "Ego Lite"];
+
+// Compare exact JSON bytes across both snapshot formats.
+export function historyRows(db) {
+  return db
+    .prepare("SELECT * FROM history ORDER BY id")
+    .all()
+    .map((row) => {
+      if (row.tree instanceof Uint8Array) row.tree = inflateSync(row.tree).toString("utf8");
+      return row;
+    });
+}
+
+// Recreate a pre-compression database only inside a stopped test host's fixture.
+export function legacySnapshots(env) {
+  assert.equal(path.dirname(env.base), results);
+  assert.match(path.basename(env.base), /^isolated-[a-zA-Z0-9]+$/);
+  const db = new DatabaseSync(path.join(env.base, "state.test.sqlite"));
+  try {
+    db.exec("BEGIN");
+    const set = db.prepare("UPDATE history SET tree=? WHERE id=?");
+    for (const row of historyRows(db)) set.run(row.tree, row.id);
+    db.exec("DROP TABLE snapshot_stats; DROP TABLE reset_keys; PRAGMA user_version=5; COMMIT");
+  } finally {
+    db.close();
+  }
+}
 
 // The final reply can overlap a follow-up receipt transaction. Let the
 // writer finish, then check every table in one read-only snapshot.
