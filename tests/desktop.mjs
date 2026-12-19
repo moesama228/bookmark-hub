@@ -187,6 +187,19 @@ try {
   await ui.getByRole("switch", { name: "登录时自动启动", checked: true }).waitFor();
   await ui.getByRole("switch", { name: "异常通知" }).click();
   await ui.getByRole("switch", { name: "异常通知", checked: true }).waitFor();
+  const dock = ui.getByRole("switch", { name: "在程序坞中显示 Bookmark Hub" });
+  assert.equal(await dock.count(), 1, "settings should offer a Dock switch");
+  assert(await dock.isChecked(), "Dock is visible by default");
+  await dock.press("Space");
+  await waitFor(async () => !(await dock.isChecked()));
+  await button("同步概览").click();
+  await button("设置").click();
+  await ui.getByRole("switch", { name: "异常通知", checked: true }).waitFor();
+  assert(!(await dock.isChecked()));
+  assert(await ui.getByRole("switch", { name: "登录时自动启动" }).isChecked());
+  await dock.click();
+  await waitFor(() => dock.isChecked());
+  console.log("Dock switch, keyboard toggle and independent settings passed");
   const switchShape = () =>
     ui.getByRole("switch").evaluateAll((items) =>
       items.every((el) => {

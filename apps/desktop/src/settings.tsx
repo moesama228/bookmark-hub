@@ -1,6 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { RotateCcw, Bell, Power, ExternalLink, Moon, ChevronRight, BookOpen } from "lucide-react";
-import { errorText, preferences, settingsPanel, type Preferences, type Setting } from "./api";
+import { RotateCcw, Bell, Power, Dock, ExternalLink, Moon, ChevronRight, BookOpen } from "lucide-react";
+import {
+  dockVisible,
+  errorText,
+  preferences,
+  settingsPanel,
+  type Preferences,
+  type Setting,
+} from "./api";
 import { version } from "../../../package.json";
 import { Spinner, Warning } from "./ui";
 
@@ -12,6 +19,12 @@ const options = [
     Icon: Power,
   },
   {
+    key: "dock",
+    title: "在程序坞中显示 Bookmark Hub",
+    description: "关闭后也会从 ⌘Tab 中隐藏，仍可从菜单栏打开。",
+    Icon: Dock,
+  },
+  {
     key: "notifications",
     title: "异常通知",
     description: "拦截或写入失败时提醒，不显示书签名称和网址。",
@@ -19,24 +32,39 @@ const options = [
   },
 ] as const;
 export function Settings({ help, reset }: { help: () => void; reset?: () => void }) {
-  const [actual, setActual] = useState<Preferences>();
-  const [pending, setPending] = useState<Setting>();
+  const [actual, setActual] = useState<Partial<Preferences & { dock: "on" | "off" }>>({});
+  const [pending, setPending] = useState<Setting | "dock">();
   const [error, setError] = useState("");
-  const serial = useRef(0);
+  const serial = useRef({ permissions: 0, dock: 0 });
   const saving = useRef(false);
-  async function load(key?: Setting) {
+  // A quick Dock toggle must not discard a pending system permission read.
+  async function refreshGroup(group: "permissions" | "dock", result: Promise<typeof actual>) {
+    const request = ++serial.current[group];
+    try {
+      const values = await result;
+      if (request === serial.current[group]) setActual((previous) => ({ ...previous, ...values }));
+    } catch (e) {
+      if (request === serial.current[group]) setError(errorText(e));
+    }
+  }
+  async function load(key?: Setting | "dock") {
     if (saving.current) return;
-    const request = ++serial.current;
     if (key) {
       saving.current = true;
       setPending(key);
     }
     setError("");
     try {
-      const result = await preferences(key, key ? actual?.[key] === "off" : undefined);
-      if (request === serial.current) setActual(result);
-    } catch (e) {
-      if (request === serial.current) setError(errorText(e));
+      const enabled = key ? actual[key] === "off" : undefined;
+      await Promise.all([
+        key !== "dock" && refreshGroup("permissions", preferences(key, enabled)),
+        !key || key === "dock"
+          ? refreshGroup(
+              "dock",
+              dockVisible(enabled).then((visible) => ({ dock: visible ? "on" : "off" })),
+            )
+          : undefined,
+      ]);
     } finally {
       if (key) {
         saving.current = false;
@@ -49,18 +77,19 @@ export function Settings({ help, reset }: { help: () => void; reset?: () => void
     refresh();
     window.addEventListener("focus", refresh);
     return () => {
-      serial.current++;
+      serial.current.permissions++;
+      serial.current.dock++;
       window.removeEventListener("focus", refresh);
     };
   }, []);
   return (
     <section className="settings">
       <h1>设置</h1>
-      <h2>启动与通知</h2>
+      <h2>通用</h2>
       <div className="list">
         {options.map(({ key, title, description, Icon }) => {
-          const value = actual?.[key];
-          const approval = value === "approval" || value === "quiet";
+          const value = actual[key];
+          const approval = key !== "dock" && (value === "approval" || value === "quiet");
           return (
             <div className="setting" key={key}>
               <span className={"setting-icon " + key}>
@@ -127,7 +156,7 @@ export function Settings({ help, reset }: { help: () => void; reset?: () => void
           </span>
           <div>
             <b>关闭窗口后继续同步</b>
-            <p>点程序坞图标或按 ⌘Tab 重新打开。唤醒 Mac 后自动核对，暂停状态保留。</p>
+            <p>可从菜单栏重新打开。唤醒 Mac 后自动核对，暂停状态保留。</p>
           </div>
         </div>
         {reset && (

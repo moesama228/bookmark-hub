@@ -1,6 +1,24 @@
 // Pure AppKit presentation. Keep this adapter in isolated test builds as well.
 #import <AppKit/AppKit.h>
 
+// -1 reads the live policy. Changing policy must leave the settings window
+// open and must not turn a background application into the frontmost app.
+int bh_dock_visibility(void *raw, int visible) {
+    if (!raw || !NSThread.isMainThread) return -1;
+    NSWindow *window = (__bridge NSWindow *)raw;
+    NSApplicationActivationPolicy policy = visible ? NSApplicationActivationPolicyRegular
+                                                  : NSApplicationActivationPolicyAccessory;
+    if (visible >= 0 && NSApp.activationPolicy != policy) {
+        BOOL canHide = window.canHide;
+        BOOL focused = window.isKeyWindow;
+        window.canHide = NO;
+        BOOL changed = [NSApp setActivationPolicy:policy];
+        window.canHide = canHide;
+        if (changed && focused) [window makeKeyAndOrderFront:nil];
+    }
+    return NSApp.activationPolicy == NSApplicationActivationPolicyRegular;
+}
+
 // Switching apps with Cmd-Tab activates NSApp without a Dock reopen event.
 // Register once for the application lifetime, independent of its windows.
 int bh_on_activation(void (*activate)(void)) {

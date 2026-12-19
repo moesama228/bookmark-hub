@@ -18,6 +18,8 @@ type AsyncCall = unsafe extern "C" fn(i32, u64, Callback);
 
 unsafe extern "C" {
     fn bh_on_activation(activate: extern "C" fn()) -> i32;
+    fn bh_dock_preference(visible: i32) -> i32;
+    fn bh_dock_visibility(window: *mut c_void, visible: i32) -> i32;
     fn bh_observe(wake: extern "C" fn(), open: extern "C" fn());
     fn bh_login(desired: i32) -> i32;
     fn bh_settings(notifications: i32, context: u64, reply: Callback);
@@ -29,6 +31,33 @@ unsafe extern "C" {
 }
 
 static HANDLE: OnceLock<AppHandle> = OnceLock::new();
+
+pub fn show_in_dock() -> bool {
+    // SAFETY: -1 only reads the application preference.
+    unsafe { bh_dock_preference(-1) != 0 }
+}
+
+// Synchronous IPC runs on the AppKit thread. Read back the actual policy,
+// including when macOS declined a change, rather than trusting the preference.
+#[tauri::command]
+pub fn dock_visible(window: tauri::WebviewWindow, enabled: Option<bool>) -> Result<bool, String> {
+    let raw = window.ns_window().map_err(|_| "无法读取程序坞设置。")?;
+    // SAFETY: AppKit borrows this window only for the duration of each call.
+    unsafe {
+        let actual = bh_dock_visibility(raw, enabled.map_or(-1, i32::from));
+        if actual < 0 || enabled.is_some_and(|value| i32::from(value) != actual) {
+            return Err("无法更改程序坞显示方式，请重试。".into());
+        }
+        if enabled.is_some() {
+            let saved = bh_dock_preference(actual);
+            if saved != actual {
+                bh_dock_visibility(raw, saved);
+                return Err("无法保存程序坞设置，请重新核对。".into());
+            }
+        }
+        Ok(actual == 1)
+    }
+}
 
 extern "C" fn wake() {
     if let Some(app) = HANDLE.get()

@@ -15,6 +15,7 @@ void bh_observe(BHAction wake, BHAction open) {
 }
 
 int bh_login(int desired) { (void)desired; return 0; }
+int bh_dock_preference(int visible) { (void)visible; return 1; }
 int bh_copy(const char *text) { (void)text; return 0; }
 void bh_frame(void *raw) { (void)raw; }
 void bh_alert(int count) { (void)count; }

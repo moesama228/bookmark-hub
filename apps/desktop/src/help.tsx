@@ -39,8 +39,9 @@ export function Help({ close }: { close: () => void }) {
         <details>
           <summary>关闭窗口后还能同步吗？</summary>
           <p>
-            可以。点程序坞图标或用 ⌘Tab 切回应用。菜单栏的书签图标可直接核对或暂停同步。按 ⌘Q
-            退出应用后，同步会停止。浏览器关闭时，变更会等下次连接再核对。
+            可以。默认可从程序坞或用 ⌘Tab
+            切回应用。隐藏程序坞图标后，可从菜单栏的书签图标打开应用，也可用 Spotlight 搜索 Bookmark
+            Hub。退出应用后同步会停止。浏览器关闭时，变更会等下次连接再核对。
           </p>
         </details>
         <details>

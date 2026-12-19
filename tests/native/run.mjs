@@ -234,6 +234,18 @@ export async function exercise(test) {
     report.snapshots[page] = { ...info, timing, luminanceRange: [min, max] };
   };
   let auth;
+  const dockSwitch = 'button[aria-labelledby="dock-label"]';
+  const dockState = async (visible) => {
+    await waitFor(
+      async () =>
+        (await app.win()).regular === visible &&
+        app.ui(
+          `document.querySelector('${dockSwitch}:not(:disabled)')?.getAttribute("aria-checked")==="${visible}"`,
+        ),
+    );
+    assert((await app.win()).visible, "changing Dock visibility must preserve the settings window");
+  };
+  let originalHistory;
   try {
     const { win, menu, expect, action, click, command, close, ui } = app;
     await waitFor(async () => (await win()).loads === 1, 15000);
@@ -259,6 +271,12 @@ export async function exercise(test) {
     console.log("Native visible WebView, no activation and no idle reads", initial);
     await menu("settings");
     await expect((d) => d.page === "设置");
+    await dockState(true);
+    await command("mode", 5);
+    await click(dockSwitch);
+    await expect((d) => d.text.includes("无法保存程序坞设置"));
+    await dockState(true);
+    await command("mode", 0);
     const toggle = (key) => click('button[aria-labelledby="' + key + '-label"]');
     const checked = (key) =>
       ui(
@@ -677,6 +695,25 @@ export async function exercise(test) {
     assert.equal((await action("history")).filter((item) => item.cycle === 2).length, 3);
     await expect((d) => !d.title && d.text.includes("已同步") && !d.text.includes("50%"));
     console.log("WebKit reset, re-pair, live progress and read-only source verification passed");
+    originalHistory = await action("history");
+    await app.menu("settings");
+    await expect((d) => d.page === "设置");
+    await dockState(true);
+    await app.click(dockSwitch);
+    await dockState(false);
+    await close();
+    await waitFor(async () => !(await win()).exists);
+    assert(!(await win()).regular);
+    await app.menu("open");
+    await waitFor(async () => (await win()).visible);
+    await expect((d) => d.page === "同步概览" && d.text.includes("已同步"));
+    assert(!(await win()).regular, "tray reopen must respect the Dock preference");
+    await close();
+    await command("dock");
+    await waitFor(async () => (await win()).visible);
+    assert(!(await win()).regular, "reopening the app must not undo menu-only mode");
+    assert.deepEqual(await action("history"), originalHistory);
+    assert((await action("status")).clients.every((c) => c.status === "synced"));
     console.log(
       "Silent paired launch, notification deduplication, click and cleanup passed",
       report.restart,
@@ -684,6 +721,29 @@ export async function exercise(test) {
   } finally {
     await app.stop();
   }
+  for (const visible of [false, true]) {
+    app = await start(test);
+    try {
+      await delay(500);
+      const boot = await app.win();
+      assert.equal(boot.regular, visible, "Dock choice must survive restart");
+      assert(!boot.exists && !boot.active, "paired background launch stays quiet");
+      await app.menu("settings");
+      await waitFor(async () => (await app.win()).loads === 1);
+      await app.expect((d) => d.page === "设置");
+      await dockState(visible);
+      if (!visible) {
+        await app.click(dockSwitch);
+        await dockState(true);
+      }
+      assert.deepEqual(await app.action("history"), originalHistory);
+      assert.equal((await app.action("status")).clients.length, 3);
+    } finally {
+      await app.stop();
+    }
+  }
+  report.dock = { menuReopen: true, persistedOffAndOn: true, historyUnchanged: true };
+  console.log("Dock policy, tray reopen, both restart modes, pairings and history passed");
   await mkdir(results, { recursive: true });
   await writeFile(results + "/native.json", JSON.stringify(report, null, 2) + "\n");
 }

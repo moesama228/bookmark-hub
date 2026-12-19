@@ -4,9 +4,17 @@
 #import <UserNotifications/UserNotifications.h>
 
 static NSString *const BHAlerts = @"BookmarkHubIncidentNotifications";
+static NSString *const BHHideDock = @"BookmarkHubHideDock";
 static NSString *const BHAlertID = @"bookmark-hub.needs-review";
 typedef void (*BHAction)(void);
 typedef void (*BHReply)(uint64_t, int);
+
+// Store the opt-out, so a missing preference keeps the normal Dock entry.
+int bh_dock_preference(int visible) {
+    NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
+    if (visible >= 0) [prefs setBool:!visible forKey:BHHideDock];
+    return ![prefs boolForKey:BHHideDock];
+}
 
 static BOOL bundled(void) {
     NSBundle *b = NSBundle.mainBundle;

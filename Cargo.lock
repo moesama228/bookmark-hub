@@ -211,7 +211,7 @@ dependencies = [
 
 [[package]]
 name = "bookmark-hub"
-version = "0.7.8"
+version = "0.7.9"
 dependencies = [
  "cc",
  "hub",

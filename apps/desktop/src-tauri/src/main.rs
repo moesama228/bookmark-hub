@@ -118,13 +118,14 @@ fn serve(server: Hub, listener: TcpListener) {
 }
 
 fn main() {
-    let app = tauri::Builder::default()
+    let mut app = tauri::Builder::default()
         .activate_ignoring_other_apps(false)
         .menu(menu::application)
         .invoke_handler(tauri::generate_handler![
             control,
             reveal_connector,
             system_accent,
+            macos::dock_visible,
             lifecycle::claim_destination,
             macos::preferences,
             macos::system_settings,
@@ -183,6 +184,9 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("无法启动 Bookmark Hub");
+    if !macos::show_in_dock() {
+        app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+    }
     let mut destroyed = false;
     app.run(move |handle, event| match event {
         RunEvent::WindowEvent {

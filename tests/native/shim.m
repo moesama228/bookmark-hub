@@ -116,6 +116,17 @@ int bh_copy(const char *text) {
   return value.length==6 || [value hasSuffix:@"/connector"] || [value hasSuffix:@"://extensions/"];
 }
 void probe_mode(int value) {mode=value;}
+// The runner sets cwd to the disposable fixture. Never use system defaults.
+int bh_dock_preference(int visible) {
+  NSString *file = @"data/test-dock-hidden";
+  if (mode == 5) visible = -1; // simulate a read-only preference
+  if (visible == 0) {
+    if (![[NSData data] writeToFile:file atomically:YES]) abort();
+  } else if (visible == 1) {
+    [NSFileManager.defaultManager removeItemAtPath:file error:NULL];
+  }
+  return ![NSFileManager.defaultManager fileExistsAtPath:file];
+}
 int bh_login(int desired) {
   if(desired==1 && mode==-1) return -1;
   if(desired>=0) login=desired && mode?2:desired;

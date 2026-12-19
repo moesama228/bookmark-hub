@@ -32,6 +32,9 @@ main > .settings {
 .setting-icon.login {
   background: #1973de;
 }
+.setting-icon.dock {
+  background: #147e89;
+}
 .setting-icon.notifications {
   background: #db454f;
 }

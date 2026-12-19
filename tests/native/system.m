@@ -44,7 +44,7 @@ static SMAppServiceStatus loginStatus;
 }
 @end
 
-static BOOL optedIn;
+static BOOL optedIn, dockHidden;
 static NSString *lastCopy;
 static int removedPending, removedDelivered, requested, posted, queried;
 @interface TestDefaults : NSObject
@@ -52,10 +52,12 @@ static int removedPending, removedDelivered, requested, posted, queried;
 @implementation TestDefaults
 + (instancetype)standardUserDefaults { return [self new]; }
 - (BOOL)boolForKey:(NSString *)key {
+    if ([key isEqual:@"BookmarkHubHideDock"]) return dockHidden;
     CHECK([key isEqual:@"BookmarkHubIncidentNotifications"]);
     return optedIn;
 }
 - (void)setBool:(BOOL)value forKey:(NSString *)key {
+    if ([key isEqual:@"BookmarkHubHideDock"]) { dockHidden = value; return; }
     CHECK([key isEqual:@"BookmarkHubIncidentNotifications"]);
     optedIn = value;
 }
@@ -332,6 +334,10 @@ static void checkSetup(void) {
 int main(void) {
     @autoreleasepool {
         fixtureError = [NSError errorWithDomain:@"fixture" code:1 userInfo:nil];
+        CHECK(bh_dock_preference(-1) == 1);
+        CHECK(bh_dock_preference(0) == 0 && dockHidden);
+        CHECK(bh_dock_preference(-1) == 0 && !optedIn);
+        CHECK(bh_dock_preference(1) == 1 && !dockHidden);
         checkLogin();
         checkNotifications();
         checkSetup();

@@ -74,6 +74,15 @@ export type Permission = "on" | "off" | "approval" | "quiet" | "unavailable";
 export type Preferences = { login: Permission; notifications: Permission };
 export type Setting = keyof Preferences;
 const testPreferences: Preferences = { login: "off", notifications: "off" };
+let testDockVisible = true;
+
+export async function dockVisible(enabled?: boolean) {
+  if (import.meta.env.MODE === "test") {
+    if (enabled !== undefined) testDockVisible = enabled;
+    return testDockVisible;
+  }
+  return invoke<boolean>("dock_visible", { enabled });
+}
 
 export async function preferences(setting?: Setting, enabled?: boolean) {
   if (import.meta.env.MODE === "test") {
