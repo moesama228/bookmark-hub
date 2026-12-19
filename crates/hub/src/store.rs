@@ -2,7 +2,7 @@ use crate::model::{Snapshot, Source, State};
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use sync_engine::{Tree, validate};
 
 use crate::activity;
@@ -82,21 +82,27 @@ impl Store {
     pub fn save(&mut self, state: &State, snapshots: &[Snapshot], now: u64) -> Result<()> {
         self.save_logged(state, snapshots, now, &activity::Batch::default())
     }
-    pub fn backup_reset(&self) -> Result<()> {
+    pub fn backup_reset(&self) -> Result<Option<PathBuf>> {
         let Some(path) = self.0.path().filter(|s| !s.is_empty()) else {
-            return Ok(());
+            return Ok(None);
         };
         let dest =
             Path::new(path).with_extension(format!("before-reset-{}.sqlite", uuid::Uuid::new_v4()));
+        let mut file = std::fs::OpenOptions::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            std::fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .mode(0o600)
-                .open(&dest)?;
+            file.mode(0o600);
         }
+        file.create_new(true).write(true).open(&dest)?;
+        if let Err(e) = self.write_reset_copy(&dest) {
+            let _ = std::fs::remove_file(dest);
+            return Err(e);
+        }
+        Ok(Some(dest))
+    }
+
+    fn write_reset_copy(&self, dest: &Path) -> Result<()> {
         self.0
             .execute("VACUUM INTO ?1", [dest.to_string_lossy().to_string()])?;
         let copy = Connection::open_with_flags(dest, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -106,6 +112,70 @@ impl Store {
         );
         Ok(())
     }
+
+    // Only after the reset commits. Cleanup errors must not report a failed
+    // reset or remove an unrecognized file. Retry leftovers on the next reset.
+    pub fn prune_reset_copies(&self, keep: &Path) {
+        let Some(db) = self.0.path().map(Path::new) else {
+            return;
+        };
+        let Some(dir) = db.parent() else { return };
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path == keep || !entry.file_type().is_ok_and(|t| t.is_file()) {
+                continue;
+            }
+            let Some(id) = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.rsplit_once(".before-reset-"))
+                .and_then(|(_, id)| uuid::Uuid::parse_str(id).ok())
+            else {
+                continue;
+            };
+            if id.get_version_num() == 4
+                && path == db.with_extension(format!("before-reset-{id}.sqlite"))
+                && self.is_archived_reset(&path).unwrap_or(false)
+                && keep.is_file()
+            {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+
+    // Older copies have no ownership marker. Match the archived center tree,
+    // each browser tree, pairing IDs and the reset's history boundary.
+    fn is_archived_reset(&self, path: &Path) -> Result<bool> {
+        let copy = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let data: String = copy.query_row("SELECT data FROM state WHERE id=1", [], |r| r.get(0))?;
+        let state: State = serde_json::from_str(&data)?;
+        if !state.paused || (state.clients.is_empty() && state.revision == 0) {
+            return Ok(false);
+        }
+        let mut id: u64 =
+            copy.query_row("SELECT max(coalesce((SELECT max(id) FROM history),0),coalesce((SELECT max(last_snapshot) FROM cycles),0))", [], |r| r.get(0))?;
+        if state.revision > 0 {
+            id += 1;
+            if !self.matches_reset(id, None, &state.tree)? {
+                return Ok(false);
+            }
+        }
+        for client in &state.clients {
+            id += 1;
+            if !self.matches_reset(id, Some(client.id), &client.local()?.0)? {
+                return Ok(false);
+            }
+        }
+        Ok(self.0.query_row(
+            "SELECT last_snapshot FROM cycles ORDER BY last_snapshot LIMIT 1 OFFSET ?",
+            [state.cycle],
+            |r| r.get::<_, u64>(0),
+        )? == id)
+    }
+
     pub fn save_logged(
         &mut self,
         state: &State,

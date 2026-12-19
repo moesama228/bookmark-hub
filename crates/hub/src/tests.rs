@@ -1107,6 +1107,90 @@ fn replace_requires_fresh_nonempty_source_and_exact_preview_then_backs_up_all() 
 }
 
 #[test]
+fn reset_rotates_only_its_own_verified_database_after_commit() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("bookmarks.sqlite");
+    let reset = |n| -> Result<()> {
+        let hub = Hub::open(&path)?;
+        let mut c = hub.lock()?;
+        let (mut state, id, _) = configured(n);
+        state.cycle = c.state.cycle;
+        state.paused = true;
+        c.online.insert(id, Uuid::new_v4());
+        c.save(state, &[])?;
+        let preview = c.reset_preview()?;
+        c.reset(preview["stamp"].as_str().unwrap())?;
+        Ok(())
+    };
+    let copies = || {
+        std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p != &path)
+            .collect::<Vec<_>>()
+    };
+    reset(2).unwrap();
+    let first = copies().pop().unwrap();
+    let original = std::fs::read(&first).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_reset BEFORE INSERT ON cycles
+                      BEGIN SELECT RAISE(ABORT, 'simulated failure'); END;",
+    )
+    .unwrap();
+    assert!(reset(3).is_err());
+    assert_eq!(copies(), vec![first.clone()]);
+    assert_eq!(std::fs::read(&first).unwrap(), original);
+    db.execute_batch("DROP TRIGGER reject_reset").unwrap();
+    drop(db);
+    let candidate = || path.with_extension(format!("before-reset-{}.sqlite", Uuid::new_v4()));
+    let older = candidate();
+    std::fs::copy(&first, &older).unwrap();
+    let manual = path.with_extension("before-reset-manual.sqlite");
+    std::fs::copy(&first, &manual).unwrap();
+    let diverged = candidate();
+    std::fs::copy(&first, &diverged).unwrap();
+    let (mut store, mut other) = Store::open(&diverged).unwrap();
+    other.clients[0].observed = Some(rows(3));
+    store.save(&other, &[], 1).unwrap();
+    drop(store);
+    let foreign = candidate();
+    let (mut store, _) = Store::open(&foreign).unwrap();
+    let (mut other, _, _) = configured(2);
+    other.paused = true;
+    store.save(&other, &[], 1).unwrap();
+    drop(store);
+    let unreadable = candidate();
+    std::fs::write(&unreadable, b"not a database").unwrap();
+    #[cfg(unix)]
+    let link = candidate();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&manual, &link).unwrap();
+    reset(4).unwrap();
+    assert!(!first.exists());
+    assert!(!older.exists());
+    #[cfg(unix)]
+    {
+        assert!(link.is_symlink());
+        std::fs::remove_file(link).unwrap();
+    }
+    assert_eq!(std::fs::read(&manual).unwrap(), original);
+    for protected in [manual, foreign, diverged, unreadable] {
+        assert!(protected.is_file(), "missing protected file {protected:?}");
+        std::fs::remove_file(protected).unwrap();
+    }
+    assert_eq!(copies().len(), 1);
+    let (_, saved) = Store::open(&copies()[0]).unwrap();
+    assert_eq!(saved.tree.len(), 4);
+    assert_eq!(saved.cycle, 1);
+    let (live, state) = Store::open(&path).unwrap();
+    assert_eq!(state.cycle, 2);
+    assert_eq!(live.history().unwrap().as_array().unwrap().len(), 4);
+    assert_eq!(live.snapshot(1).unwrap().len(), 2);
+    assert_eq!(live.snapshot(3).unwrap().len(), 4);
+}
+
+#[test]
 fn reset_archives_history_and_revokes_all_sessions_without_propagating_deletes() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("bookmarks.sqlite");

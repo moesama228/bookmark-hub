@@ -1,5 +1,6 @@
 mod activity;
 mod admin;
+mod archives;
 mod browser;
 use activity::{Batch, Event, Receipt};
 mod model;

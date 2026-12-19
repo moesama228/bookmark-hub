@@ -217,12 +217,20 @@ impl Core {
             ));
             event.target(c, "unpaired");
         }
-        self.store.backup_reset()?;
+        let backup = self.store.backup_reset()?;
         let next = State {
             cycle: s.cycle + 1,
             ..Default::default()
         };
-        self.persist(next, &copies, event.batch())?;
+        if let Err(e) = self.persist(next, &copies, event.batch()) {
+            if let Some(path) = backup {
+                let _ = std::fs::remove_file(path);
+            }
+            return Err(e);
+        }
+        if let Some(path) = backup {
+            self.store.prune_reset_copies(&path);
+        }
         self.online.clear();
         self.code = None;
         self.signal();
