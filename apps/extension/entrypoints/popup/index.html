@@ -15,8 +15,9 @@
       <form hidden id="pair">
         <h1>连接这台 Mac</h1>
         <p class="setup-note" hidden id="setup-note">在桌面应用点「添加浏览器」获取配对码。</p>
-        <label for="name">当前浏览器<span>使用 Ego Lite 时请手动选择</span></label>
-        <select id="name">
+        <label for="name">当前浏览器<span id="browser-hint"></span></label>
+        <select id="name" required>
+          <option value="" disabled>请选择浏览器</option>
           <option>Chrome</option>
           <option>Edge</option>
           <option>Ego Lite</option>

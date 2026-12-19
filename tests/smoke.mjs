@@ -8,6 +8,11 @@ try {
   for (const name of browsers) {
     const page = await launch(name);
     pages.push(page);
+    await page.locator("#scope option").first().waitFor({ state: "attached" });
+    if (process.platform === "darwin") {
+      const actual = process.env.BOOKMARK_REAL_BROWSERS === "1" ? name : "Chrome";
+      assert.equal(await page.inputValue("#name"), actual, "Wrong default in " + actual);
+    }
     const root = await seed(page, 12, name);
     await pair(page, name, root);
   }

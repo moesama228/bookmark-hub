@@ -69,6 +69,6 @@ async fn main() -> anyhow::Result<()> {
         );
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     println!("Test host ready on {port}");
-    axum::serve(listener, app).await?;
+    Hub::serve_router(listener, app).await?;
     Ok(())
 }

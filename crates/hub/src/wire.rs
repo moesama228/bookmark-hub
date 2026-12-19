@@ -1,20 +1,21 @@
 use super::*;
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{
-        State as Extract, WebSocketUpgrade,
+        ConnectInfo, State as Extract, WebSocketUpgrade,
         ws::{Message, WebSocket},
     },
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use std::{collections::BTreeSet, time::Duration};
+use std::{collections::BTreeSet, net::SocketAddr, time::Duration};
 use sync_engine::{Bindings, Tree};
 use tokio::time::timeout;
 
 pub fn router(hub: Hub) -> Router {
     Router::new()
+        .route("/v1/browser", post(browser_hint))
         .route("/v1/pair", post(pair))
         .route("/v1/sync", get(upgrade))
         .with_state(hub)
@@ -29,6 +30,16 @@ pub struct Pair {
 }
 fn permitted(headers: &HeaderMap) -> bool {
     headers.get(header::ORIGIN).is_some_and(|v| v == ORIGIN)
+}
+async fn browser_hint(
+    headers: HeaderMap,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(local): Extension<SocketAddr>,
+) -> Response {
+    if !permitted(&headers) || !peer.ip().is_loopback() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    Json(browser::hint(peer, local).await).into_response()
 }
 async fn pair(
     Extract(hub): Extract<Hub>,

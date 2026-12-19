@@ -178,7 +178,8 @@ void bh_browser(int choice, uint64_t context, BHReply reply) {
         NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
         NSURL *app = [workspace URLForApplicationWithBundleIdentifier:ids[choice]];
         if (!app) { reply(context, 0); return; }
-        NSURL *page = [NSURL URLWithString:choice == 1 ? @"edge://extensions/" : @"chrome://extensions/"];
+        NSArray *pages = @[@"chrome://extensions/", @"edge://extensions/", @"ego://extensions/"];
+        NSURL *page = [NSURL URLWithString:pages[choice]];
         [workspace openURLs:@[page] withApplicationAtURL:app
               configuration:NSWorkspaceOpenConfiguration.configuration
           completionHandler:^(NSRunningApplication *running, NSError *error) {

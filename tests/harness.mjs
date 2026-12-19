@@ -223,7 +223,7 @@ export async function testEnv() {
   }
   async function pair(page, name, folder = "1") {
     const { code } = await admin("code");
-    await page.selectOption("#name", name);
+    if ((await page.inputValue("#name")) !== name) await page.selectOption("#name", name);
     await page.selectOption("#scope", folder);
     await page.fill("#code", code);
     await page.click("button[type=submit]");

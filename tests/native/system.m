@@ -320,10 +320,11 @@ static void checkSetup(void) {
     CHECK(call(bh_browser, 0) == 0 && !address);
     found = YES;
     NSArray *ids = @[@"com.google.Chrome", @"com.microsoft.edgemac", @"com.citrolabs.ego.lite"];
+    NSArray *pages = @[@"chrome://extensions/", @"edge://extensions/", @"ego://extensions/"];
     for (int i = 0; i < 3; i++) {
         CHECK(call(bh_browser, i) == 1);
         CHECK([target isEqual:ids[i]]);
-        CHECK([address isEqual:i == 1 ? @"edge://extensions/" : @"chrome://extensions/"]);
+        CHECK([address isEqual:pages[i]]);
     }
     failed = YES;
     CHECK(call(bh_browser, 2) == -1);

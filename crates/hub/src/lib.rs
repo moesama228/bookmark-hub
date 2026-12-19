@@ -1,5 +1,6 @@
 mod activity;
 mod admin;
+mod browser;
 use activity::{Batch, Event, Receipt};
 mod model;
 mod setup;
@@ -232,8 +233,18 @@ impl Hub {
         wire::router(self.clone())
     }
     pub async fn serve(&self, listener: tokio::net::TcpListener) -> Result<()> {
-        ensure!(listener.local_addr()?.ip().is_loopback(), "仅支持本机访问");
-        axum::serve(listener, self.router()).await?;
+        Self::serve_router(listener, self.router()).await
+    }
+    pub async fn serve_router(
+        listener: tokio::net::TcpListener,
+        router: axum::Router,
+    ) -> Result<()> {
+        let local = listener.local_addr()?;
+        ensure!(local.ip().is_loopback(), "仅支持本机访问");
+        let app = router
+            .layer(axum::Extension(local))
+            .into_make_service_with_connect_info::<std::net::SocketAddr>();
+        axum::serve(listener, app).await?;
         Ok(())
     }
 }

@@ -283,6 +283,12 @@ export async function exercise(test) {
     console.log("Real IPC, simulated approval, silent and enabled permission statuses passed");
     await menu("Chrome");
     const setup = await expect((d) => d.title === "添加浏览器" && d.code);
+    await click("dialog .browsers button:last-child");
+    await expect((d) => d.text.includes("ego://extensions/"));
+    await click("dialog .address");
+    await waitFor(() => ui('document.querySelector("dialog .address .lucide-check") !== null'));
+    await click("dialog .browsers button:first-child");
+    await expect((d) => d.text.includes("chrome://extensions/"));
     await click("dialog .codebox button");
     await expect((d) => d.text.includes("已复制"));
     assert(

@@ -27,6 +27,18 @@ const updateScope = () => {
         : "请核对该目录的账号同步设置。");
 };
 scope.addEventListener("change", updateScope);
+async function suggestBrowser() {
+  name.value = "";
+  const hint = $("browser-hint");
+  hint.textContent = "正在识别…";
+  const detected = /Edg\//.test(navigator.userAgent)
+    ? "Edge"
+    : await chrome.runtime.sendMessage({ type: "browser" }).catch(() => null);
+  // A manual choice made while Hub was responding always wins.
+  if (!name.value && typeof detected === "string") name.value = detected;
+  hint.textContent = name.value ? "" : "未能识别，请手动选择";
+}
+name.addEventListener("change", () => ($("browser-hint").textContent = ""));
 async function render() {
   const { pair, info } = (await chrome.storage.local.get(["pair", "info"])) as {
     pair?: { name: string; root: Root };
@@ -36,8 +48,7 @@ async function render() {
   form.hidden = !!pair;
   if (!pair) {
     if (!choices.length) {
-      name.value = /Edg\//.test(navigator.userAgent) ? "Edge" : "Chrome";
-      choices = await scopes();
+      [choices] = await Promise.all([scopes(), suggestBrowser()]);
       for (const c of choices) {
         const tag = c.syncing === true ? " · 账号" : c.syncing === false ? " · 本机" : "";
         scope.add(new Option(c.path + tag, c.id));

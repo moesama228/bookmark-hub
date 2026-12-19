@@ -473,6 +473,16 @@ export default defineBackground(() => {
   }
   chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     if (sender.id !== chrome.runtime.id) return;
+    if (msg.type === "browser") {
+      fetch("http://" + address + "/v1/browser", {
+        method: "POST",
+        signal: AbortSignal.timeout(1500),
+        redirect: "error",
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then(reply, () => reply(null));
+      return true;
+    }
     const process = async () => {
       if (msg.type === "pair" || msg.type === "forget") await credentials(msg);
       if (msg.type === "scan") {

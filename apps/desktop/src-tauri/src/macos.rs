@@ -142,8 +142,10 @@ pub async fn system_settings(notifications: bool) -> Result<(), String> {
 
 #[tauri::command]
 pub fn copy_setup_value(app: AppHandle, text: String) -> Result<(), String> {
-    if !matches!(text.as_str(), "chrome://extensions/" | "edge://extensions/")
-        && !(text.len() == 6 && text.bytes().all(|b| b.is_ascii_digit()))
+    if !matches!(
+        text.as_str(),
+        "chrome://extensions/" | "edge://extensions/" | "ego://extensions/"
+    ) && !(text.len() == 6 && text.bytes().all(|b| b.is_ascii_digit()))
         && super::connector_path(&app)?.to_string_lossy() != text
     {
         return Err("仅可复制连接器的安装信息或配对码。".into());

@@ -55,6 +55,7 @@ async function connect(hello, expectReady = true) {
 }
 try {
   await env.start();
+  assert.equal((await fetch(origin + "/v1/browser", { method: "POST" })).status, 403);
   const { code } = await env.admin("code");
   const pairing = { name: "Chrome", root, protocol: 1, code };
   const auth = await (
@@ -129,6 +130,28 @@ try {
   await setup.setViewportSize({ width: 640, height: 520 });
   await setup.emulateMedia({ colorScheme: "dark" });
   await inspect(setup, "connector-setup-dark");
+
+  // Hold the browser suggestion until after a manual selection, then simulate
+  // an older Hub without the lookup endpoint. Neither case should pick Chrome.
+  await setup.addInitScript(() => {
+    const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+    chrome.runtime.sendMessage = (message) =>
+      message.type === "browser" ? new Promise((resolve) => (window.suggest = resolve)) : send(message);
+  });
+  await setup.reload();
+  await setup.waitForFunction(() => !!window.suggest);
+  await setup.selectOption("#name", "Ego Lite");
+  await setup.evaluate(() => window.suggest("Chrome"));
+  await setup.locator("#scope option").first().waitFor({ state: "attached" });
+  assert.equal(await setup.inputValue("#name"), "Ego Lite");
+  await setup.reload();
+  await setup.waitForFunction(() => !!window.suggest);
+  await setup.evaluate(() => window.suggest(null));
+  await setup.getByText("未能识别，请手动选择").waitFor();
+  assert.equal(await setup.inputValue("#name"), "");
+  assert(await setup.locator("#name").evaluate((el) => !el.checkValidity()));
+  await setup.selectOption("#name", "Chrome");
+  assert.equal(await setup.innerText("#browser-hint"), "");
   const ui = await page.context().newPage();
   const errors = [];
   ui.setDefaultTimeout(5000);
@@ -240,7 +263,9 @@ try {
   assert(!/\d{6}/.test(await ui.getByRole("alert").innerText()));
   await ui.evaluate(() => (window.rejectCopy = false));
   await button("Ego Lite").click();
-  await button("复制扩展页地址 chrome://extensions/").waitFor();
+  await button("复制扩展页地址 ego://extensions/").click();
+  assert.equal(await copied(), "ego://extensions/");
+  await ui.getByText("ego://extensions/", { exact: true }).waitFor();
   await button("准备安装").waitFor();
   await ui.keyboard.press("Escape");
   await waitFor(async () => !(await env.admin("status")).code);
@@ -251,6 +276,7 @@ try {
   await ui.locator("dialog summary").waitFor();
   assert.equal(await ui.locator("dialog summary span").innerText(), version);
   await ui.locator("dialog summary").click();
+  await button("复制扩展页地址 chrome://extensions/").waitFor();
   await button("管理扩展").click();
   await button("复制目录路径").waitFor();
   await inspect(ui, "manage-connector");

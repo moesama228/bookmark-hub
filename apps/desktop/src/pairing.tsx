@@ -12,7 +12,11 @@ function useSetup(name: BrowserName) {
   const [install, setInstall] = useState<Installation>();
   const [loading, setLoading] = useState(false);
   const edge = name === "Edge";
-  const address = edge ? "edge://extensions/" : "chrome://extensions/";
+  const address = {
+    Chrome: "chrome://extensions/",
+    Edge: "edge://extensions/",
+    "Ego Lite": "ego://extensions/",
+  }[name];
   const copyTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(copyTimer.current), []);
   async function copy(text: string) {
@@ -116,12 +120,12 @@ function SetupControls({
           {!install.found
             ? "未找到 " + name + "，请先安装浏览器。"
             : !install.requested
-              ? "请复制上方地址，在浏览器中打开。"
+              ? "请复制扩展页地址，在 " + name + " 中打开。"
               : !install.selected
                 ? "未能打开访达，请复制目录路径。"
                 : !manage
                   ? "在文件选择框按 ⌘⇧G，粘贴目录路径。"
-                  : "若扩展页未打开，请复制上方地址。"}
+                  : "若扩展页未打开，请复制扩展页地址。"}
         </p>
       )}
     </>

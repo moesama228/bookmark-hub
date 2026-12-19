@@ -211,6 +211,13 @@ try {
   await ui.getByRole("heading", { name: "已同步", exact: true }).waitFor();
   await ui.emulateMedia({ colorScheme: "light" });
   await ui.setViewportSize({ width: 640, height: 520 });
+  await ui.locator("button.client").filter({ hasText: "Ego Lite" }).click();
+  await ui.locator("dialog summary").click();
+  await button("复制扩展页地址 ego://extensions/").waitFor();
+  await ui.getByText("ego://extensions/", { exact: true }).waitFor();
+  assert(!(await ui.locator("dialog").innerText()).includes("chrome://"));
+  await verifyProgress("ego-connector");
+  await ui.keyboard.press("Escape");
   Object.assign(state, initial, { clients });
   clients[0].connectorVersion = "0.6.0";
   clients[2].connectorVersion = null;
