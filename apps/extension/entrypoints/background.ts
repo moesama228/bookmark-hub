@@ -129,7 +129,7 @@ export default defineBackground(() => {
   function schedule(wait = 300) {
     dirty = true;
     clearTimeout(timer);
-    if (!ws) void connect();
+    if (!ws && reconnect === undefined) void connect();
     timer = setTimeout(() => {
       if (dirty) enqueue(scan);
     }, wait);
@@ -310,10 +310,42 @@ export default defineBackground(() => {
     if (dirty) schedule(40);
   }
 
-  function backoff() {
+  // Chromium records failed WebSocket handshakes in the extension error
+  // list even with an error handler. Probe without credentials first.
+  async function hubReady() {
+    try {
+      const response = await fetch("http://" + address + "/v1/ready", {
+        method: "POST",
+        cache: "no-store",
+        credentials: "omit",
+        redirect: "error",
+        signal: AbortSignal.timeout(1500),
+      });
+      return response.status === 204 && response.headers.get("x-bookmark-hub") === "1";
+    } catch {
+      return false;
+    }
+  }
+  function waitForHub(since?: number, shutdown = false) {
+    const now = Date.now();
+    const waitingSince = since && since <= now ? since : now;
+    const remaining = 30_000 - (now - waitingSince);
+    const warn = remaining <= 0;
+    if (warn) badge("!", "#b45309");
+    else badge("");
+    void publish({
+      waitingSince,
+      error: warn
+        ? "长时间未连接到 Bookmark Hub，请确认桌面应用已打开。连接器正在自动重试。"
+        : undefined,
+    });
+    if (shutdown) delay = 3000;
+    backoff(warn ? delay : Math.min(delay, remaining));
+  }
+  function backoff(wait = delay) {
     clearTimeout(reconnect);
-    reconnect = setTimeout(() => void connect(), delay);
-    delay = Math.min(30_000, delay * 2);
+    reconnect = setTimeout(() => void connect(), wait);
+    delay = Math.min(20_000, delay * 2);
   }
   async function connect() {
     if (!active || editingCredentials || connecting === generation || ws) return;
@@ -321,6 +353,7 @@ export default defineBackground(() => {
     connecting = epoch;
     try {
       clearTimeout(reconnect);
+      reconnect = undefined;
       // Let the previous connection finish all in-flight journal/ID writes
       // before reading credentials or scanning for the new session.
       await queue;
@@ -331,11 +364,14 @@ export default defineBackground(() => {
       previous = (stored.previous as string[]) || [];
       if (!pairing) return;
       const owner = pairing.id;
-      const info = stored.info as { revokedId?: string } | undefined;
+      const info = stored.info as { revokedId?: string; waitingSince?: number } | undefined;
       if (owner === revokedId || owner === info?.revokedId) {
         badge("!", "#b45309");
         return;
       }
+      const ready = await hubReady();
+      if (epoch !== generation || ws) return;
+      if (!ready) return waitForHub(info?.waitingSince);
       let accepted = false,
         rejected = false,
         revoking = false;
@@ -380,7 +416,7 @@ export default defineBackground(() => {
         }
         enqueue(() => incoming(data, socket));
       };
-      socket.onclose = () => {
+      socket.onclose = (event) => {
         clearInterval(heartbeat);
         if (ws !== socket) return;
         connected = false;
@@ -401,11 +437,10 @@ export default defineBackground(() => {
               error:
                 "桌面应用未确认此配对。原凭据已保留，请核对应用和目录。如已在桌面端解除配对，可在下方清除本地配对。",
             });
+            backoff();
           } else {
-            badge("…", "#64748b");
-            void publish({ error: "正在等待桌面应用，连接恢复后将自动核对。" });
+            waitForHub(accepted ? undefined : info?.waitingSince, accepted && event.code === 1001);
           }
-          backoff();
         }
       };
     } catch {
@@ -446,6 +481,8 @@ export default defineBackground(() => {
     editingCredentials = true;
     generation++;
     clearTimeout(reconnect);
+    reconnect = undefined;
+    delay = 1000;
     clearTimeout(timer);
     try {
       if (message.type === "pair") {
@@ -486,7 +523,7 @@ export default defineBackground(() => {
     const process = async () => {
       if (msg.type === "pair" || msg.type === "forget") await credentials(msg);
       if (msg.type === "scan") {
-        if (!ws) await connect();
+        if (!ws) return connect();
         schedule(0);
       }
     };

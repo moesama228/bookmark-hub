@@ -151,7 +151,11 @@ async function start({ binary, dir, id }) {
     await waitFor(async () => !(await win()).visible);
   };
   async function stop() {
-    for (const s of sockets) s.close();
+    const active = sockets.filter((s) => s.readyState === WebSocket.OPEN);
+    const closing = active.map(
+      (s) =>
+        new Promise((resolve) => s.addEventListener("close", (e) => resolve(e.code), { once: true })),
+    );
     if (proc.exitCode === null && !proc.signalCode) proc.stdin.end('{"do":"quit"}\n');
     let status;
     try {
@@ -162,6 +166,12 @@ async function start({ binary, dir, id }) {
       throw e;
     }
     assert.equal(status[0], 0, "native exit");
+    const codes = await timed(Promise.all(closing), 2000, "shutdown notification");
+    assert.deepEqual(
+      codes,
+      active.map(() => 1001),
+    );
+    if (codes.length) console.log("Received graceful shutdown on", codes.length, "connections");
   }
   try {
     assert.deepEqual(await timed(receive(), 15000, "boot"), { boot: id, port });

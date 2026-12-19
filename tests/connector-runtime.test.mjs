@@ -117,10 +117,10 @@ function mock(initial = {}, paused = false, storageHooks = {}) {
     send(json) {
       this.sent.push(JSON.parse(json));
     }
-    close() {
+    close(code = 1006) {
       if (this.readyState === 3) return;
       this.readyState = 3;
-      queueMicrotask(() => this.onclose?.());
+      queueMicrotask(() => this.onclose?.({ code }));
     }
   }
   const timeout = (fn, ms) => {
@@ -135,7 +135,11 @@ function mock(initial = {}, paused = false, storageHooks = {}) {
     chrome,
     crypto: webcrypto,
     AbortSignal,
-    fetch: storageHooks.fetch,
+    fetch: async (url, options) => {
+      if (url !== "http://127.0.0.1:17429/v1/ready") return storageHooks.fetch(url, options);
+      if (storageHooks.probe) return storageHooks.probe(options);
+      return readyResponse();
+    },
     addEventListener(name, listener) {
       lifetime[name] = listener;
     },
@@ -636,4 +640,89 @@ test("invalid or stale builds, a denied read, and browser imports keep the curre
     assert.deepEqual(x.storage.pair, pair);
     if (kind !== "busy") assert.equal(s.sent.at(-1).type, "snapshot");
   }
+});
+
+function readyResponse() {
+  return new Response(null, { status: 204, headers: { "x-bookmark-hub": "1" } });
+}
+
+test("offline probes back off without opening sockets or rewriting the journal", async () => {
+  const journal = { plan: { id: "saved" } };
+  let probes = 0;
+  const x = mock({ pair, journal }, false, {
+    probe(options) {
+      probes++;
+      assert.equal(options.method, "POST");
+      assert.equal(options.body, undefined);
+      assert.equal(options.credentials, "omit");
+      assert.equal(options.redirect, "error");
+      assert.equal(options.cache, "no-store");
+      assert(options.signal instanceof AbortSignal);
+      if (probes === 1) throw new TypeError("offline");
+      if (probes === 2) return new Response(null, { status: 204 });
+      if (probes === 3) return new Response(null, { status: 503 });
+      return readyResponse();
+    },
+  });
+  await drain();
+  assert.equal(x.sockets.length, 0);
+  assert.equal(probes, 1);
+  assert.equal(x.badges.at(-1), "");
+  assert(x.storage.info.waitingSince);
+  assert(!x.storage.info.error);
+  x.bookmarks.onCreated.trigger();
+  await drain();
+  assert.equal(probes, 1);
+  for (const ms of [1000, 2000, 4000]) {
+    const retry = [...x.timers].find((t) => t.ms === ms);
+    assert(retry);
+    retry.fn();
+    await drain();
+  }
+  assert.equal(probes, 4);
+  assert.equal(x.writes.length, 1);
+  assert.equal(x.sockets.length, 1);
+  assert.deepEqual(x.storage.journal, journal);
+  assert.deepEqual(x.storage.pair, pair);
+});
+test("a long outage warns once across worker restarts and clears on authenticated recovery", async () => {
+  let online = false;
+  const x = mock({ pair, info: { waitingSince: Date.now() - 35000 } }, false, {
+    probe() {
+      if (!online) throw new TypeError("offline");
+      return readyResponse();
+    },
+  });
+  await drain();
+  assert.equal(x.badges.at(-1), "!");
+  assert.match(x.storage.info.error, /自动重试/);
+  await x.message("scan");
+  assert.equal(x.writes.length, 1);
+  online = true;
+  await x.message("scan");
+  const s = x.sockets[0];
+  s.open();
+  s.message({ type: "ready", client });
+  await drain();
+  assert.equal(x.badges.at(-1), "");
+  assert.deepEqual(x.storage.info, { client });
+  s.close(1001);
+  await drain();
+  assert.deepEqual(
+    [...x.timers].map((t) => t.ms),
+    [3000],
+  );
+  assert(!x.storage.info.error);
+  assert.deepEqual(x.storage.pair, pair);
+});
+test("forget while probing discards a late response and cancels retries", async () => {
+  const pending = Promise.withResolvers();
+  const x = mock({ pair }, false, { probe: () => pending.promise });
+  await drain();
+  await x.message("forget");
+  pending.resolve(readyResponse());
+  await drain();
+  assert.equal(x.sockets.length, 0);
+  assert.equal(x.timers.size, 0);
+  assert.deepEqual(x.storage, {});
 });

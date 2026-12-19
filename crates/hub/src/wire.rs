@@ -3,7 +3,7 @@ use axum::{
     Extension, Json, Router,
     extract::{
         ConnectInfo, State as Extract, WebSocketUpgrade,
-        ws::{Message, WebSocket},
+        ws::{CloseFrame, Message, WebSocket},
     },
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
@@ -15,6 +15,7 @@ use tokio::time::timeout;
 
 pub fn router(hub: Hub) -> Router {
     Router::new()
+        .route("/v1/ready", post(ready))
         .route("/v1/browser", post(browser_hint))
         .route("/v1/pair", post(pair))
         .route("/v1/sync", get(upgrade))
@@ -31,6 +32,20 @@ pub struct Pair {
 fn permitted(headers: &HeaderMap) -> bool {
     headers.get(header::ORIGIN).is_some_and(|v| v == ORIGIN)
 }
+async fn ready(Extract(hub): Extract<Hub>, headers: HeaderMap) -> Response {
+    if !permitted(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if !hub.lock().is_ok_and(|c| !*c.stopping.borrow()) {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    (
+        StatusCode::NO_CONTENT,
+        [("x-bookmark-hub", "1"), ("cache-control", "no-store")],
+    )
+        .into_response()
+}
+
 async fn browser_hint(
     headers: HeaderMap,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -135,6 +150,17 @@ fn components(version: &str) -> Option<[u16; 3]> {
 }
 
 impl Hub {
+    /// On app exit give authenticated sessions a chance to flush a close frame.
+    pub async fn shutdown(&self) {
+        let Ok(signal) = self.lock().map(|c| {
+            c.stopping.send_replace(true);
+            c.stopping.clone()
+        }) else {
+            return;
+        };
+        signal.closed().await;
+    }
+
     /// Set once, after the desktop has published its validated connector,
     /// before accepting any sockets. Never persist offers in user data.
     pub fn offer_connector(&self, directory: &Path, version: &str) -> Result<()> {
@@ -156,6 +182,7 @@ impl Hub {
 
 impl Core {
     fn connect(&mut self, hello: Hello, session: Uuid) -> Result<watch::Receiver<u64>> {
+        ensure!(!*self.stopping.borrow(), "正在退出");
         ensure!(hello.protocol == 1, "protocol");
         let i = self.state.index(hello.id)?;
         let c = &self.state.clients[i];
@@ -563,10 +590,14 @@ async fn connection(hub: Hub, mut socket: WebSocket) {
     };
     let id = hello.id;
     let session = Uuid::new_v4();
-    let conn = hub
-        .lock()
-        .and_then(|mut c| Ok((c.connect(hello, session)?, c.info(id, session, "ready")?)));
-    let Ok((mut tick, ready)) = conn else {
+    let conn = hub.lock().and_then(|mut c| {
+        Ok((
+            c.connect(hello, session)?,
+            c.info(id, session, "ready")?,
+            c.stopping.subscribe(),
+        ))
+    });
+    let Ok((mut tick, ready, mut stopping)) = conn else {
         // An incompatible, empty or unavailable database is not evidence
         // of intentional unpairing. Only an authenticated session may revoke.
         send(&mut socket, json!({"type":"error","message":"未确认原配对。请核对桌面应用中的浏览器与目录，原配对信息已保留。"})).await;
@@ -575,6 +606,13 @@ async fn connection(hub: Hub, mut socket: WebSocket) {
     if send(&mut socket, ready).await {
         loop {
             let result = tokio::select! {
+                _=stopping.changed()=>{
+                    let _ = socket.send(Message::Close(Some(CloseFrame {
+                        code: 1001,
+                        reason: "Hub shutdown".into(),
+                    }))).await;
+                    break;
+                }
                 changed=tick.changed()=>{
                     if changed.is_err(){break;}
                     hub.lock().and_then(|c|c.info(id,session,"scan"))
@@ -1572,6 +1610,36 @@ mod activity_tests {
 #[cfg(test)]
 mod lifecycle_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn shutdown_stops_probes_before_sessions_finish_without_requesting_scans() {
+        let hub = Hub::open(":memory:").unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, ORIGIN.parse().unwrap());
+        let probe = || ready(Extract(hub.clone()), headers.clone());
+        assert_eq!(probe().await.status(), StatusCode::NO_CONTENT);
+        let (mut session, tick) = {
+            let c = hub.lock().unwrap();
+            (c.stopping.subscribe(), c.tick.subscribe())
+        };
+        let stopping = tokio::spawn({
+            let hub = hub.clone();
+            async move { hub.shutdown().await }
+        });
+        timeout(Duration::from_secs(2), session.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!stopping.is_finished());
+        assert_eq!(probe().await.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(!tick.has_changed().unwrap());
+        drop(session);
+        timeout(Duration::from_secs(2), stopping)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
     #[test]
     fn wake_rechecks_live_clients_without_unpausing_or_creating_a_manual_scan() {
         let hub = Hub::open(":memory:").unwrap();

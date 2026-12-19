@@ -42,7 +42,13 @@ name.addEventListener("change", () => ($("browser-hint").textContent = ""));
 async function render() {
   const { pair, info } = (await chrome.storage.local.get(["pair", "info"])) as {
     pair?: { name: string; root: Root };
-    info?: { client?: Client; error?: string; restored?: boolean; revokedId?: string };
+    info?: {
+      waitingSince?: number;
+      client?: Client;
+      error?: string;
+      restored?: boolean;
+      revokedId?: string;
+    };
   };
   $("connected").hidden = !pair;
   form.hidden = !!pair;
@@ -83,6 +89,7 @@ async function render() {
   $("checked").textContent = c?.checked ? new Date(c.checked).toLocaleString("zh-CN") : "尚未确认";
   $("message").textContent =
     info?.error ||
+    (info?.waitingSince && "正在等待桌面应用，连接恢复后将自动核对。") ||
     c?.issue?.message ||
     (c?.verifyFailed && "上次回读未通过校验，请重新核对。") ||
     (c?.status === "pending"

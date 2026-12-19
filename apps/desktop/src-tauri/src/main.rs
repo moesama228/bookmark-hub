@@ -189,6 +189,18 @@ fn main() {
             destroyed = false;
             lifecycle::released(handle);
         }
+        RunEvent::Exit => {
+            if let Ok(hub) = &handle.state::<Runtime>().0 {
+                let hub = hub.clone();
+                let (done, finished) = std::sync::mpsc::channel();
+                tauri::async_runtime::spawn(async move {
+                    hub.shutdown().await;
+                    let _ = done.send(());
+                });
+                // Never hold up macOS shutdown on a busy or stalled peer.
+                let _ = finished.recv_timeout(std::time::Duration::from_millis(500));
+            }
+        }
         RunEvent::Reopen { .. } => lifecycle::open(handle, None),
         // Releasing the last WebView must not shut down the background Hub.
         // An explicit Quit uses exit(0) and is never intercepted.
