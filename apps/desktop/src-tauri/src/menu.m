@@ -1,6 +1,17 @@
 // Pure AppKit presentation. Keep this adapter in isolated test builds as well.
 #import <AppKit/AppKit.h>
 
+// Switching apps with Cmd-Tab activates NSApp without a Dock reopen event.
+// Register once for the application lifetime, independent of its windows.
+int bh_on_activation(void (*activate)(void)) {
+    [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidBecomeActiveNotification
+        object:NSApp queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+            (void)note;
+            activate();
+        }];
+    return NSApp.isActive;
+}
+
 uint32_t bh_accent(void) {
     if (!NSThread.isMainThread) return UINT32_MAX;
     NSColor *color = [NSColor.controlAccentColor colorUsingColorSpace:NSColorSpace.sRGBColorSpace];

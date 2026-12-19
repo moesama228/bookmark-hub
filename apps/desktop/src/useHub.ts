@@ -26,7 +26,7 @@ export function useHub(navigate: (target: string) => void) {
         setFailed(errorText(e));
         // These destinations can render their own error or preferences UI
         // even if the local database failed to open.
-        if (route.current && ["settings", "home", "menu-error"].includes(route.current)) {
+        if (route.current && ["settings", "home", "help", "menu-error"].includes(route.current)) {
           setDestination(route.current);
           route.current = undefined;
         }

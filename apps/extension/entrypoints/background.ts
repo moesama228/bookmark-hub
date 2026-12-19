@@ -547,7 +547,7 @@ export default defineBackground(() => {
     }
     const process = async () => {
       if (msg.type === "openDesktop" && !(await openDesktop()))
-        throw new Error("未能打开窗口，请从 Mac 菜单栏打开 Bookmark Hub。");
+        throw new Error("未能打开窗口，请从程序坞或菜单栏打开 Bookmark Hub。");
       if (msg.type === "pair" || msg.type === "forget") await credentials(msg);
       if (msg.type === "scan") {
         if (!ws) return connect();

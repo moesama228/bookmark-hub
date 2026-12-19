@@ -40,6 +40,10 @@ unsafe extern "C" {
     fn probe_wake();
     fn probe_open();
     fn probe_active() -> i32;
+    fn probe_regular() -> i32;
+    fn probe_dock();
+    fn probe_activate();
+    fn probe_main_action(name: *const std::ffi::c_char, window: *mut std::ffi::c_void) -> i32;
     fn probe_mode(mode: i32);
     fn probe_delivered() -> i32;
     fn probe_cleared() -> i32;
@@ -77,9 +81,17 @@ fn probe_start(handle: AppHandle) {
                         "footprint":unsafe{probe_footprint()},
                         "alerts":unsafe{probe_delivered()},
                         "clears":unsafe{probe_cleared()},
-                        "active":unsafe{probe_active()}
+                        "active":unsafe{probe_active()},
+                        "regular":unsafe{probe_regular()!=0}
                     }),
                     "tray"=>menu_snapshot(&h),
+                    "dock"=>{unsafe{probe_dock()};json!(true)},
+                    "mainMenu"=>{
+                        let name=std::ffi::CString::new(x["value"].as_str().unwrap()).unwrap();
+                        let window=w.and_then(|w|w.ns_window().ok()).unwrap_or(std::ptr::null_mut());
+                        json!(unsafe{probe_main_action(name.as_ptr(),window)!=0})
+                    },
+                    "activate"=>{unsafe{probe_activate()};json!(true)},
                     "snapshot"=>{
                         let file=std::ffi::CString::new(concat!(env!("HUB_TEST_DATA"),"/webview.png")).unwrap();
                         unsafe { probe_snapshot(w.unwrap().ns_window().unwrap(),file.as_ptr()) };

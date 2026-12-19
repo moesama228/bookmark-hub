@@ -150,13 +150,16 @@ async function start({ binary, dir, id }) {
     await command("close");
     await waitFor(async () => !(await win()).visible);
   };
-  async function stop() {
+  async function stop(fromMenu = false) {
     const active = sockets.filter((s) => s.readyState === WebSocket.OPEN);
     const closing = active.map(
       (s) =>
         new Promise((resolve) => s.addEventListener("close", (e) => resolve(e.code), { once: true })),
     );
-    if (proc.exitCode === null && !proc.signalCode) proc.stdin.end('{"do":"quit"}\n');
+    if (proc.exitCode === null && !proc.signalCode) {
+      if (fromMenu) proc.stdin.write('{"do":"mainMenu","value":"退出 Bookmark Hub"}\n');
+      else proc.stdin.end('{"do":"quit"}\n');
+    }
     let status;
     try {
       status = await timed(exit, 15000, "app exit");
@@ -243,6 +246,7 @@ export async function exercise(test) {
     assert(validAccent, "WebKit should receive the system accent in sRGB");
     await delay(500);
     const initial = await win();
+    assert(initial.regular, "AppKit must list the application in the Dock and app switcher");
     assert(initial.visible && !initial.active);
     await delay(report.idleMs);
     assert.equal((await win()).reads, initial.reads, "actual visible WebView must not poll");
@@ -411,6 +415,7 @@ export async function exercise(test) {
       await close();
       await waitFor(async () => !(await win()).exists);
       const released = await win();
+      assert(released.regular, "closing the window must keep the Dock entry");
       assert(released.footprint > 0);
       const page = i % 3;
       const now = performance.now();
@@ -439,8 +444,17 @@ export async function exercise(test) {
     }
     assert.equal((await action("history")).length, 1);
     assert.equal((await action("status")).revision, 1);
+    await close();
+    await waitFor(async () => !(await win()).exists);
+    const loads = (await win()).loads;
+    await command("activate");
+    await waitFor(async () => (await win()).loads === loads + 1);
+    await expect((d) => d.page === "同步概览");
+    assert.equal((await action("history")).length, 1);
+    await close();
+    await waitFor(async () => !(await win()).exists);
   } finally {
-    await app.stop();
+    await app.stop(true);
   }
   app = await start(test);
   try {
@@ -460,9 +474,28 @@ export async function exercise(test) {
     await waitFor(async () => (await action("status")).clients[0]?.status === "synced");
     assert.equal((await win()).loads, 0, "quick actions must not allocate a WebView");
     assert.equal((await win()).reads, 0);
-    await command("menu", "settings");
+    await command("dock");
     await waitFor(async () => (await win()).loads === 1);
+    await expect((d) => d.page === "同步概览");
+    for (const page of ["操作日志", "备份与恢复", "同步概览"]) {
+      assert(await command("mainMenu", page), page);
+      await expect((d) => d.page === page);
+    }
+    assert(await command("mainMenu", "设置…"), "native Settings with Cmd+,");
     await expect((d) => d.page === "设置");
+    assert(await command("mainMenu", "关闭窗口"), "native Close with Cmd+W");
+    await waitFor(async () => !(await win()).visible);
+    await command("activate");
+    await waitFor(async () => (await win()).visible);
+    await expect((d) => d.page === "设置");
+    assert.equal((await win()).loads, 1, "switching back reuses the warm window");
+    assert(await command("mainMenu", "使用说明"));
+    await expect((d) => d.title === "使用说明");
+    await command("activate");
+    assert.equal((await app.dom()).title, "使用说明", "switching must keep the current dialog");
+    await app.click('dialog button[aria-label="关闭"]');
+    await expect((d) => !d.title && d.page === "设置");
+    console.log("Regular activation policy, Dock reopen and warm app switching passed");
     await waitFor(() =>
       app.ui(
         `document.querySelector('button[aria-labelledby="notifications-label"]')?.disabled===false`,

@@ -42,6 +42,10 @@ function App() {
   }
   const { data, failed, streamError, refresh, reconnect } = useHub((target: string) => {
     if (document.querySelector("dialog[open]")) return;
+    if (target === "help") {
+      setDialog({ kind: "help" });
+      return;
+    }
     if (target === "menu-error") {
       go("home");
       setError("菜单栏操作未完成。请检查本机可用空间和同步状态后重试。");

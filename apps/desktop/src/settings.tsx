@@ -8,7 +8,7 @@ const options = [
   {
     key: "login",
     title: "登录时自动启动",
-    description: "登录 Mac 后在菜单栏运行，自动连接已配对的浏览器。",
+    description: "登录 Mac 后自动连接已配对的浏览器。",
     Icon: Power,
   },
   {
@@ -127,7 +127,7 @@ export function Settings({ help, reset }: { help: () => void; reset?: () => void
           </span>
           <div>
             <b>关闭窗口后继续同步</b>
-            <p>从菜单栏重新打开。唤醒 Mac 后自动核对，暂停状态保留。</p>
+            <p>点程序坞图标或按 ⌘Tab 重新打开。唤醒 Mac 后自动核对，暂停状态保留。</p>
           </div>
         </div>
         {reset && (

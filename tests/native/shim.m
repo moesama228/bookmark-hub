@@ -47,6 +47,34 @@ void bh_observe(BHAction wake,BHAction open) {onWake=wake;onOpen=open;}
 void probe_wake(void) {onWake();}
 void probe_open(void) {onOpen();}
 int probe_active(void) {return NSApp.isActive;}
+int probe_regular(void) {return NSApp.activationPolicy == NSApplicationActivationPolicyRegular;}
+// Exercise only this test process's delegate and local notification center.
+void probe_dock(void) {
+  // A real Dock request arrives outside the current Tauri event callback.
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [NSApp.delegate applicationShouldHandleReopen:NSApp hasVisibleWindows:NO];
+  });
+}
+void probe_activate(void) {
+  [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationDidBecomeActiveNotification
+                                                   object:NSApp];
+}
+int probe_main_action(const char *name, void *window) {
+  NSString *title = [NSString stringWithUTF8String:name];
+  NSString *key = @{@"设置…":@",", @"关闭窗口":@"w", @"退出 Bookmark Hub":@"q",
+                    @"同步概览":@"1", @"操作日志":@"2", @"备份与恢复":@"3"}[title];
+  for (NSMenuItem *parent in NSApp.mainMenu.itemArray) {
+    NSMenuItem *item = [parent.submenu itemWithTitle:title];
+    if (!item) continue;
+    if (key && (![item.keyEquivalent isEqualToString:key] ||
+                item.keyEquivalentModifierMask != NSEventModifierFlagCommand)) return 0;
+    // The transparent fixture is deliberately never the key window.
+    if (item.action == @selector(performClose:) && window)
+      return [NSApp sendAction:item.action to:(__bridge NSWindow *)window from:item];
+    return item.enabled && item.target && [NSApp sendAction:item.action to:item.target from:item];
+  }
+  return 0;
+}
 int probe_delivered(void) {return delivered;}
 int probe_cleared(void) {return cleared;}
 uint64_t probe_footprint(void) {

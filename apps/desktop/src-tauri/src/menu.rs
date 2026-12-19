@@ -5,7 +5,8 @@ use tauri::{
     AppHandle, Manager,
     image::Image,
     menu::{
-        ContextMenu, IconMenuItem, Menu, MenuItem, MenuItemKind, NativeIcon, PredefinedMenuItem,
+        ContextMenu, HELP_SUBMENU_ID, IconMenuItem, Menu, MenuItem, MenuItemKind, NativeIcon,
+        PredefinedMenuItem, SubmenuBuilder, WINDOW_SUBMENU_ID,
     },
     tray::TrayIconBuilder,
 };
@@ -85,9 +86,56 @@ fn icon(state: Option<&str>) -> tauri::Result<Image<'static>> {
     })
 }
 
+// Keep the main menu alive even when the last WebView has been released.
+pub fn application(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let command =
+        |id: &str, label: &str, key: &str| MenuItem::with_id(app, id, label, true, Some(key));
+    let main = SubmenuBuilder::new(app, "Bookmark Hub")
+        .about_with_text("关于 Bookmark Hub", None)
+        .separator()
+        .item(&command("settings", "设置…", "Cmd+,")?)
+        .separator()
+        .services_with_text("服务")
+        .separator()
+        .hide_with_text("隐藏 Bookmark Hub")
+        .hide_others_with_text("隐藏其他")
+        .show_all_with_text("全部显示")
+        .separator()
+        .item(&command("quit", "退出 Bookmark Hub", "Cmd+Q")?)
+        .build()?;
+    let edit = SubmenuBuilder::new(app, "编辑")
+        .undo_with_text("撤销")
+        .redo_with_text("重做")
+        .separator()
+        .cut_with_text("剪切")
+        .copy_with_text("拷贝")
+        .paste_with_text("粘贴")
+        .select_all_with_text("全选")
+        .build()?;
+    let view = SubmenuBuilder::new(app, "显示")
+        .item(&command("open", "同步概览", "Cmd+1")?)
+        .item(&command("activity", "操作日志", "Cmd+2")?)
+        .item(&command("history", "备份与恢复", "Cmd+3")?)
+        .separator()
+        .fullscreen_with_text("进入全屏幕")
+        .build()?;
+    let window = SubmenuBuilder::with_id(app, WINDOW_SUBMENU_ID, "窗口")
+        .minimize_with_text("最小化")
+        .maximize_with_text("缩放")
+        .close_window_with_text("关闭窗口")
+        .separator()
+        .text("show", "显示主窗口")
+        .build()?;
+    let help = SubmenuBuilder::with_id(app, HELP_SUBMENU_ID, "帮助")
+        .text("help", "使用说明")
+        .build()?;
+    Menu::with_items(app, &[&main, &edit, &view, &window, &help])
+}
+
 fn selection(app: &AppHandle, item: &str) {
     match item {
         "quit" => app.exit(0),
+        "show" => lifecycle::open(app, None),
         "open" => lifecycle::open(app, Some("home")),
         "scan" | "pause" => {
             let command = if item == "scan" {
@@ -102,7 +150,7 @@ fn selection(app: &AppHandle, item: &str) {
                 lifecycle::open(app, Some("menu-error"));
             }
         }
-        "activity" | "history" | "settings" => lifecycle::open(app, Some(item)),
+        "activity" | "history" | "settings" | "help" => lifecycle::open(app, Some(item)),
         browser if BROWSERS.contains(&browser) => lifecycle::open(app, Some(browser)),
         _ => {}
     }
@@ -196,6 +244,8 @@ fn refresh_menu(
 }
 
 pub fn install(app: &AppHandle) -> tauri::Result<()> {
+    // Both menus share the same commands, including graceful shutdown.
+    app.on_menu_event(|app, e| selection(app, e.id().as_ref()));
     let runtime = app.state::<Runtime>();
     let mut stream = runtime.0.as_ref().ok().and_then(|hub| hub.indicator().ok());
     let baseline = stream.as_mut().map(|s| s.borrow_and_update().clone());
@@ -253,7 +303,6 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
         .menu(&menu)
         .show_menu_on_left_click(true)
         .show_menu_on_right_click(true)
-        .on_menu_event(|app, e| selection(app, e.id().as_ref()))
         .build(app)?;
     if let (Some(mut stream), Some(mut last)) = (stream, baseline) {
         // A readback error is deliberately transient and will not be

@@ -118,8 +118,9 @@ fn serve(server: Hub, listener: TcpListener) {
 }
 
 fn main() {
-    let mut app = tauri::Builder::default()
+    let app = tauri::Builder::default()
         .activate_ignoring_other_apps(false)
+        .menu(menu::application)
         .invoke_handler(tauri::generate_handler![
             control,
             reveal_connector,
@@ -156,7 +157,7 @@ fn main() {
             }
             app.manage(Runtime(runtime));
             app.manage(lifecycle::Windows::default());
-            macos::observe(app.handle());
+            let foreground = macos::observe(app.handle());
             menu::install(app.handle())?;
             // Subscribe before the first connector can request a window.
             if let Some((hub, listener)) = service {
@@ -169,7 +170,7 @@ fn main() {
                 });
                 serve(hub, listener);
             }
-            if lifecycle::needs_window(initial.as_ref()) {
+            if foreground || lifecycle::needs_window(initial.as_ref()) {
                 lifecycle::open(app.handle(), None);
             }
             Ok(())
@@ -182,7 +183,6 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("无法启动 Bookmark Hub");
-    app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     let mut destroyed = false;
     app.run(move |handle, event| match event {
         RunEvent::WindowEvent {

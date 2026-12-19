@@ -17,6 +17,7 @@ type Callback = extern "C" fn(u64, i32);
 type AsyncCall = unsafe extern "C" fn(i32, u64, Callback);
 
 unsafe extern "C" {
+    fn bh_on_activation(activate: extern "C" fn()) -> i32;
     fn bh_observe(wake: extern "C" fn(), open: extern "C" fn());
     fn bh_login(desired: i32) -> i32;
     fn bh_settings(notifications: i32, context: u64, reply: Callback);
@@ -48,11 +49,21 @@ extern "C" fn open_issue() {
     }
 }
 
-pub fn observe(app: &AppHandle) {
-    if HANDLE.set(app.clone()).is_ok() {
-        // SAFETY: both functions have static lifetime and require no context.
-        unsafe { bh_observe(wake, open_issue) };
+extern "C" fn activated() {
+    if let Some(app) = HANDLE.get() {
+        lifecycle::activated(app);
     }
+}
+
+pub fn observe(app: &AppHandle) -> bool {
+    if HANDLE.set(app.clone()).is_ok() {
+        // SAFETY: all callbacks have static lifetime and require no context.
+        unsafe {
+            bh_observe(wake, open_issue);
+            return bh_on_activation(activated) != 0;
+        }
+    }
+    false
 }
 
 pub fn alert(count: usize) {

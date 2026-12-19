@@ -29,7 +29,7 @@ try {
   const prop = (key) => run("/usr/bin/plutil", ["-extract", key, "raw", app + "/Contents/Info.plist"]);
   assert.equal(prop("CFBundleIdentifier"), "local.bookmarkhub.desktop");
   assert.equal(prop("CFBundleShortVersionString"), version);
-  assert.equal(prop("LSUIElement"), "true");
+  assert.equal(prop("LSUIElement"), "false", "Bookmark Hub must appear in the Dock and app switcher");
   const cfg = JSON.parse(await readFile(root + "/apps/desktop/src-tauri/tauri.conf.json", "utf8"));
   assert.equal(prop("LSMinimumSystemVersion"), cfg.bundle.macOS.minimumSystemVersion);
   const connector = app + "/Contents/Resources/connector";

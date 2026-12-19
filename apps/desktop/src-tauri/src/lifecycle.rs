@@ -57,6 +57,15 @@ pub fn claim_destination(windows: tauri::State<'_, Windows>) -> Option<String> {
     windows.0.lock().ok()?.take_destination()
 }
 
+pub fn activated(app: &AppHandle) {
+    // Focusing a newly presented window can itself activate the app. Leave
+    // existing windows (including minimized ones) and pending routes intact.
+    let closed = app.state::<Windows>().0.lock().is_ok_and(|s| !s.visible);
+    if closed {
+        open(app, None);
+    }
+}
+
 pub fn open(app: &AppHandle, destination: Option<&str>) {
     // Serialize all create/show/hide/destroy operations on the AppKit thread.
     let handle = app.clone();
