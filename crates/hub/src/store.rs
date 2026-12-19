@@ -224,7 +224,7 @@ impl Store {
                 "UPDATE delivery SET status='unpaired' WHERE status='pending'",
                 [],
             )?;
-            tx.execute("INSERT INTO cycles VALUES((SELECT coalesce(max(id),0) FROM history),(SELECT coalesce(max(id),0)+1 FROM activity))",[])?;
+            tx.execute("INSERT INTO cycles VALUES((SELECT coalesce(max(id),0) FROM history),coalesce((SELECT seq FROM sqlite_sequence WHERE name='activity'),0)+1)",[])?;
         }
         activity::write(&tx, log, now)?;
         tx.commit()?;

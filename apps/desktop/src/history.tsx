@@ -1,6 +1,7 @@
 import { useEffect, useState, useRef } from "react";
 import { ChevronRight, History, ClockArrowUp } from "lucide-react";
 import type { Status, Operation, HistoryItem } from "../../../packages/protocol";
+import { Archives } from "./archives";
 import { browsers } from "./presentation";
 import { errorText, when, control } from "./api";
 import { Spinner, Warning, BrowserIcon, Pager } from "./ui";
@@ -16,6 +17,7 @@ function snapshotLabel(item: HistoryItem) {
 }
 export function HistoryPage({ data, preview }: { data: Status; preview: (op: Operation) => void }) {
   const root = useRef<HTMLElement>(null);
+  const [manage, setManage] = useState(false);
   const [items, setItems] = useState<HistoryItem[]>();
   const [error, setError] = useState("");
   const [page, setPage] = useState(0);
@@ -52,9 +54,15 @@ export function HistoryPage({ data, preview }: { data: Status; preview: (op: Ope
   return (
     <section className="history" ref={root}>
       <div className="page-head">
-        <h1>备份与恢复</h1>
+        <h1 className="push">备份与恢复</h1>
         {data.revision > 0 && <p>当前版本 v{data.revision}</p>}
+        {(data.cycle ?? 1) > 1 && (
+          <button className="secondary" onClick={() => setManage(true)}>
+            历史轮次
+          </button>
+        )}
       </div>
+      {manage && <Archives key={data.cycle} current={data.cycle ?? 1} close={() => setManage(false)} />}
       <div className="segmented history-tabs" role="group" aria-label="备份类别">
         {(["hub", "original", "safety"] as const).map((key, i) => (
           <button

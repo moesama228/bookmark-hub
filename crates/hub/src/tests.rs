@@ -1412,3 +1412,60 @@ fn archive_compresses_legacy_and_new_snapshots_without_changing_trees() {
     assert!(store.snapshot(8).is_err());
     assert_eq!(store.snapshot(9).unwrap(), s.tree);
 }
+
+#[test]
+fn archive_deletion_is_atomic_scoped_and_preserves_numbering() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("bookmarks.sqlite");
+    let hub = Hub::open(&path).unwrap();
+    let mut c = hub.lock().unwrap();
+    let reset = |c: &mut Core, n| {
+        let (mut s, id, _) = configured(n);
+        s.cycle = c.state.cycle;
+        s.paused = true;
+        c.online.insert(id, Uuid::new_v4());
+        c.save(s, &[]).unwrap();
+        let plan = c.reset_preview().unwrap();
+        c.reset(plan["stamp"].as_str().unwrap()).unwrap();
+    };
+    reset(&mut c, 2);
+    reset(&mut c, 3);
+    let list = request(&mut c, json!({"type":"archives"})).unwrap();
+    assert_eq!(list[0]["cycle"], 2);
+    assert_eq!(list[0]["snapshots"], 2);
+    assert_eq!(list[0]["events"], 1);
+    let remove = json!({"type":"deleteArchive","cycle":2,"stamp":list[0]["stamp"]});
+    for n in [0, 1, 3] {
+        assert!(
+            request(
+                &mut c,
+                json!({"type":"deleteArchive","cycle":n,"stamp":list[0]["stamp"]})
+            )
+            .is_err()
+        );
+    }
+    c.store.0.execute_batch("CREATE TRIGGER fail_delete BEFORE DELETE ON activity BEGIN SELECT RAISE(ABORT,'failure'); END;").unwrap();
+    assert!(request(&mut c, remove.clone()).is_err());
+    assert_eq!(c.store.history().unwrap().as_array().unwrap().len(), 4);
+    c.store.0.execute_batch("DROP TRIGGER fail_delete").unwrap();
+    request(&mut c, remove.clone()).unwrap();
+    assert!(request(&mut c, remove).is_err());
+    assert_eq!(c.store.snapshot(1).unwrap().len(), 2);
+    assert!(c.store.snapshot(3).is_err());
+    assert_eq!(
+        c.store
+            .0
+            .query_row("SELECT count(*) FROM delivery", [], |r| r.get::<_, u64>(0))
+            .unwrap(),
+        1
+    );
+    reset(&mut c, 4);
+    assert_eq!(c.store.history().unwrap()[0]["cycle"], 3);
+    assert_eq!(c.store.history().unwrap()[0]["id"], 6);
+    assert_eq!(c.action(Action::Recent).unwrap()[0]["cycle"], 3);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    let archived = request(&mut c, json!({"type":"archives"})).unwrap();
+    assert_eq!(archived.as_array().unwrap().len(), 2);
+    assert_eq!(archived[0]["cycle"], 3);
+    assert_eq!(archived[1]["cycle"], 1);
+}

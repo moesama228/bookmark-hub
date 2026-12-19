@@ -21,6 +21,11 @@ pub enum Action {
         id: Uuid,
     },
     History,
+    Archives,
+    DeleteArchive {
+        cycle: u64,
+        stamp: String,
+    },
     Recent,
     Activity {
         #[serde(default)]
@@ -474,6 +479,12 @@ impl Core {
                     .activity("", Some(id), &self.online, self.state.paused, None);
             }
             Action::ActivityDetail { id } => return self.store.activity_detail(id),
+            Action::Archives => return self.store.archives(self.state.cycle),
+            Action::DeleteArchive { cycle, stamp } => {
+                self.store.delete_archive(self.state.cycle, cycle, &stamp)?;
+                self.desktop.send_replace(());
+                return Ok(Value::Null);
+            }
             Action::History => return self.store.history(),
             Action::Inspect { snapshot } => {
                 let (tree, _) = self.store.load(snapshot)?;

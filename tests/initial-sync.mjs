@@ -188,6 +188,57 @@ try {
   assert.deepEqual(await inspectAll(), priorContents);
   assert.deepEqual(await env.admin("activity"), priorEvents);
   console.log("v5 migration preserved every tree, snapshot, log and receipt across both rounds");
+  const savedTrees = await Promise.all(pages.map(identity));
+  const savedState = await status();
+  const current = (await history()).filter((h) => h.cycle === 2);
+  const events = (await env.admin("activity")).filter((e) => e.cycle === 2);
+  const archivedList = await env.admin("archives");
+  assert.equal(archivedList.length, 1);
+  assert.equal(archivedList[0].cycle, 1);
+  assert(archivedList[0].bytes > 0 && archivedList[0].bytes <= archivedList[0].rawBytes);
+  await ui.reload();
+  await click("备份与恢复");
+  await click("历史轮次");
+  const row = ui.locator(".archive-list button");
+  await row.waitFor();
+  assert.equal(await row.count(), 1);
+  await audit("archive-list");
+  await row.press("Enter");
+  assert(await button("永久删除").isDisabled());
+  await confirm.check();
+  await click("返回");
+  await row.click();
+  assert(!(await confirm.isChecked()));
+  await ui.keyboard.press("Escape");
+  await ui.locator("dialog").waitFor({ state: "hidden" });
+  assert.deepEqual(await env.admin("archives"), archivedList);
+  await click("历史轮次");
+  await row.click();
+  await ui.emulateMedia({ colorScheme: "light" });
+  await audit("archive-delete");
+  await confirm.check();
+  await click("永久删除");
+  await ui.getByText("暂无可清理的历史轮次。").waitFor();
+  await click("完成");
+  await waitFor(async () => !(await ui.locator(".history-row").filter({ hasText: "第 1 轮" }).count()));
+  assert.deepEqual(await env.admin("archives"), []);
+  assert.deepEqual(await history(), current);
+  assert.deepEqual(await env.admin("activity"), events);
+  assert.deepEqual(await Promise.all(pages.map(identity)), savedTrees);
+  const after = await status();
+  assert.equal(after.revision, savedState.revision);
+  assert.deepEqual(
+    after.clients.map((c) => c.id),
+    savedState.clients.map((c) => c.id),
+  );
+  await env.stop();
+  await env.start();
+  assert.deepEqual(await history(), current);
+  assert.deepEqual(await env.admin("archives"), []);
+  await assert.rejects(env.admin("inspect", { snapshot }));
+  console.log(
+    "Archive deletion preserved current snapshots, receipts, pairings, browser trees and IDs across restart",
+  );
   assert.deepEqual(errors, []);
   console.log("Bidirectional editing, single-target rollback and accessibility checks passed");
 } finally {

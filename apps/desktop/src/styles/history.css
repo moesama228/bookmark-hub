@@ -7,9 +7,15 @@
 .history-tabs + p {
   margin: 14px 0 18px;
 }
+.archive-confirm,
+.archive-list {
+  margin-top: 14px;
+}
+.archive-list .row,
 .history-row {
   grid-template-columns: 32px minmax(0, 1fr) auto auto;
 }
+.archive-list .row + .row,
 .history-row + .history-row {
   border-top: 1px solid var(--line);
 }
