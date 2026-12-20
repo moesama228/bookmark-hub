@@ -16,6 +16,9 @@ if (new URLSearchParams(location.search).get("setup") === "1") {
   $("setup-note").hidden = false;
 }
 let choices: Scope[] = [];
+const check = $<HTMLButtonElement>("check");
+let standby = false;
+const checkLabel = () => (standby ? "立即连接" : "立即核对");
 const updateScope = () => {
   const selected = choices[scope.selectedIndex];
   $("scope-info").textContent =
@@ -41,8 +44,10 @@ async function suggestBrowser() {
 name.addEventListener("change", () => ($("browser-hint").textContent = ""));
 async function render() {
   const { pair, info } = (await chrome.storage.local.get(["pair", "info"])) as {
-    pair?: { name: string; root: Root };
+    pair?: { id: string; name: string; root: Root };
     info?: {
+      standby?: string;
+      checked?: number;
       waitingSince?: number;
       client?: Client;
       error?: string;
@@ -71,27 +76,35 @@ async function render() {
     return;
   }
   const c = info?.client;
+  standby = info?.standby === pair.id;
   const pending = c?.status === "pending" && !c.verifyFailed && !info?.revokedId;
   if (!pending && !$("open-hub").hidden) problem("");
   $("open-hub").hidden = !pending;
-  $("check").hidden = pending || !!info?.revokedId;
+  check.hidden = pending || !!info?.revokedId;
+  if (!check.disabled) check.textContent = checkLabel();
   $("status").textContent = info?.revokedId
     ? "已解除配对"
-    : c
-      ? c.verifyFailed
-        ? "核对失败"
-        : statusText[c.status]
-      : info?.error
-        ? "等待连接"
-        : "正在连接";
+    : standby
+      ? info?.error
+        ? "需要处理"
+        : "等待桌面应用"
+      : c
+        ? c.verifyFailed
+          ? "核对失败"
+          : statusText[c.status]
+        : info?.error
+          ? "等待连接"
+          : "正在连接";
   $("status").dataset.state =
     info?.revokedId || info?.error ? "offline" : c?.verifyFailed ? "blocked" : (c?.status ?? "reading");
   $("browser").textContent = pair.name;
   $("root").textContent =
     c?.root.path || pair.root.path || c?.root.title || pair.root.title || "未命名文件夹";
-  $("checked").textContent = c?.checked ? new Date(c.checked).toLocaleString("zh-CN") : "尚未确认";
+  const checked = c?.checked ?? info?.checked;
+  $("checked").textContent = checked ? new Date(checked).toLocaleString("zh-CN") : "尚未确认";
   $("message").textContent =
     info?.error ||
+    (standby && "打开 Bookmark Hub 后自动核对书签。") ||
     (info?.waitingSince && "正在等待桌面应用，连接恢复后将自动核对。") ||
     c?.issue?.message ||
     (c?.verifyFailed && "上次回读未通过校验，请重新核对。") ||
@@ -148,13 +161,16 @@ openHub.onclick = async () => {
   openHub.textContent = "打开 Bookmark Hub";
   openHub.disabled = false;
 };
-$("check").onclick = async () => {
-  const btn = $<HTMLButtonElement>("check");
-  btn.disabled = true;
-  if (await request({ type: "scan" })) btn.textContent = "已请求核对";
+check.onclick = async () => {
+  check.disabled = true;
+  const connecting = standby;
+  if (connecting) check.textContent = "正在连接…";
+  if (await request({ type: "scan" })) {
+    check.textContent = connecting ? (standby ? "已尝试连接" : checkLabel()) : "已请求核对";
+  }
   setTimeout(() => {
-    btn.disabled = false;
-    btn.textContent = "立即核对";
+    check.disabled = false;
+    check.textContent = checkLabel();
   }, 1200);
 };
 $("forget").onclick = async () => {

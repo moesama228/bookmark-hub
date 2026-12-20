@@ -63,6 +63,7 @@ try {
   for (const flag of [
     "/test/admin",
     "/test/wake",
+    "/test/shutdown",
     "BOOKMARK_TEST_DB",
     "bench_dom",
     "native_probe",

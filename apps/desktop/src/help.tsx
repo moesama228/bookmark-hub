@@ -41,7 +41,7 @@ export function Help({ close }: { close: () => void }) {
           <p>
             可以。默认可从程序坞或用 ⌘Tab
             切回应用。隐藏程序坞图标后，可从菜单栏的书签图标打开应用，也可用 Spotlight 搜索 Bookmark
-            Hub。退出应用后同步会停止。浏览器关闭时，变更会等下次连接再核对。
+            Hub。退出应用会停止同步。下次打开应用和浏览器时会自动核对，也可在连接器点「立即连接」。离线期间只核对最终差异。
           </p>
         </details>
         <details>

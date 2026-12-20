@@ -67,6 +67,7 @@ function mock(initial = {}, paused = false, storageHooks = {}) {
       for (const k in storage) delete storage[k];
     },
   };
+  const alarms = new Map();
   const chrome = {
     runtime,
     storage: { local },
@@ -87,7 +88,15 @@ function mock(initial = {}, paused = false, storageHooks = {}) {
         ].map((k) => [k, event()]),
       ),
     },
-    alarms: { onAlarm: event(), create() {} },
+    alarms: {
+      onAlarm: event(),
+      async create(name, options) {
+        alarms.set(name, options);
+      },
+      async clear(name) {
+        return alarms.delete(name);
+      },
+    },
     tabs: {
       create({ url }) {
         tabs.push(url);
@@ -117,10 +126,10 @@ function mock(initial = {}, paused = false, storageHooks = {}) {
     send(json) {
       this.sent.push(JSON.parse(json));
     }
-    close(code = 1006) {
+    close(code = 1006, reason = "") {
       if (this.readyState === 3) return;
       this.readyState = 3;
-      queueMicrotask(() => this.onclose?.({ code }));
+      queueMicrotask(() => this.onclose?.({ code, reason }));
     }
   }
   const timeout = (fn, ms) => {
@@ -162,6 +171,8 @@ function mock(initial = {}, paused = false, storageHooks = {}) {
   const message = (type) => new Promise((ok) => runtime.onMessage.trigger({ type }, { id: "test" }, ok));
   return {
     sockets,
+    alarms,
+    alarm: (name) => chrome.alarms.onAlarm.trigger({ name }),
     bookmarks: chrome.bookmarks,
     storage,
     unblock: blocked.resolve,
@@ -646,6 +657,155 @@ function readyResponse() {
   return new Response(null, { status: 204, headers: { "x-bookmark-hub": "1" } });
 }
 
+test("intentional Hub exit stays quiet, then an alarm reconnects and reads offline edits", async () => {
+  let online = true,
+    probes = 0;
+  const x = mock({ pair }, false, {
+    probe() {
+      probes++;
+      if (!online) throw new TypeError("offline");
+      return readyResponse();
+    },
+    tree: () => [
+      {
+        id: "0",
+        children: [
+          {
+            ...root,
+            children:
+              probes > 1 ? [{ id: "7", title: "offline", url: "https://example.invalid/offline" }] : [],
+          },
+        ],
+      },
+    ],
+  });
+  await drain();
+  const s = x.sockets[0];
+  s.open();
+  s.message({ type: "ready", client });
+  await drain();
+  s.message({ type: "state", client });
+  await drain();
+  online = false;
+  s.close(1001, "Hub shutdown");
+  await drain();
+  assert.equal(x.storage.info.standby, pair.id);
+  const retry = [...x.timers].find((t) => t.ms === 3000);
+  assert(retry);
+  x.timers.delete(retry);
+  retry.fn();
+  await drain();
+  assert.equal(x.alarms.get("standby")?.periodInMinutes, 1);
+  const writes = x.writes.length;
+  x.bookmarks.onCreated.trigger();
+  await drain();
+  assert.equal(probes, 2);
+  x.alarm("standby");
+  await drain();
+  assert.equal(probes, 3);
+  assert.equal(x.writes.length, writes);
+  assert.equal(x.badges.at(-1), "");
+  assert(!x.storage.info.error);
+  online = true;
+  x.alarm("standby");
+  await drain();
+  const resumed = x.sockets[1];
+  resumed.open();
+  resumed.message({ type: "ready", client });
+  await drain();
+  assert.equal(resumed.sent.at(-1).tree[0].title, "offline");
+  assert(!x.alarms.has("standby"));
+  assert.deepEqual(x.storage.pair, pair);
+  assert.deepEqual(x.storage.info, { client });
+});
+
+test("quiet waiting preserves warnings for failed readback, held changes or interrupted writes", async () => {
+  for (const state of [
+    { verifyFailed: true },
+    { status: "blocked", issue: { kind: "conflict", message: "保留冲突提示" } },
+    { status: "syncing", pending: 2 },
+  ]) {
+    const x = mock({ pair });
+    await drain();
+    const socket = x.sockets[0];
+    socket.open();
+    socket.message({ type: "ready", client: { ...client, ...state } });
+    await drain();
+    socket.close(1001, "Hub shutdown");
+    await drain();
+    assert.equal(x.badges.at(-1), "!");
+    assert(x.storage.info.error);
+    if (state.issue) assert.equal(x.storage.info.error, state.issue.message);
+    const cold = mock(x.storage, false, { probe: () => new Response(null, { status: 503 }) });
+    await drain();
+    assert.equal(cold.badges.at(-1), "!");
+    assert.equal(cold.storage.info.error, x.storage.info.error);
+  }
+});
+test("a browser closed before Hub wakes quietly with its last check and can reconnect manually", async () => {
+  let online = false;
+  const probe = () => (online ? readyResponse() : new Response(null, { status: 503 }));
+  const x = mock({ pair, info: { client: { ...client, checked: 1234 } } }, false, { probe });
+  await drain();
+  assert.equal(x.storage.info.standby, pair.id);
+  assert.equal(x.storage.info.checked, 1234);
+  assert.equal(x.badges.at(-1), "");
+  const restarted = mock(x.storage, false, { probe });
+  await drain();
+  assert.equal(restarted.badges.at(-1), "");
+  assert.equal(restarted.writes.length, 0);
+  assert(restarted.alarms.has("standby"));
+  online = true;
+  await restarted.message("scan");
+  const socket = restarted.sockets[0];
+  socket.open();
+  socket.message({ type: "ready", client });
+  await drain();
+  assert.equal(socket.sent.at(-1).type, "snapshot");
+  assert(!restarted.alarms.has("standby"));
+  assert.deepEqual(restarted.storage.info, { client });
+});
+test("only an authenticated Hub shutdown enters standby, not a crash or generic close", async () => {
+  for (const [accepted, code, reason] of [
+    [true, 1006, ""],
+    [true, 1001, ""],
+    [false, 1001, "Hub shutdown"],
+  ]) {
+    const x = mock({ pair });
+    await drain();
+    const s = x.sockets[0];
+    s.open();
+    if (accepted) s.message({ type: "ready", client });
+    await drain();
+    s.close(code, reason);
+    await drain();
+    assert(x.storage.info.waitingSince);
+    assert(!x.alarms.has("standby"));
+  }
+});
+test("forget during shutdown cancels standby and leaves no stale display or retry", async () => {
+  const saving = Promise.withResolvers();
+  const x = mock({ pair }, false, {
+    async set(data) {
+      if (data.info?.standby) await saving.promise;
+    },
+  });
+  await drain();
+  const s = x.sockets[0];
+  s.open();
+  s.message({ type: "ready", client });
+  await drain();
+  s.close(1001, "Hub shutdown");
+  await drain();
+  const forgotten = x.message("forget");
+  await drain();
+  saving.resolve();
+  assert((await forgotten).ok);
+  await drain();
+  assert.deepEqual(x.storage, {});
+  assert(!x.alarms.has("standby"));
+  assert.equal(x.timers.size, 0);
+});
 test("offline probes back off without opening sockets or rewriting the journal", async () => {
   const journal = { plan: { id: "saved" } };
   let probes = 0;

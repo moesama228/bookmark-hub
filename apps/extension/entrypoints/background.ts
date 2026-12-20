@@ -8,6 +8,20 @@ import type { BrowserName, Client, Root, Plan, ConnectorUpdate } from "../../../
 import { protocol } from "../../../packages/protocol";
 
 type Pair = { id: string; name: BrowserName; token: string; root: Root };
+type Standby = { standby: string; checked?: number; error?: string };
+type SavedInfo = { client?: Client; revokedId?: string; waitingSince?: number };
+const unconfirmed = "有写入尚未确认，请打开桌面应用继续核对。";
+function standbyInfo(owner: string, client?: Client, failure?: string): Standby {
+  const error =
+    client?.issue?.message ||
+    failure ||
+    (client?.verifyFailed
+      ? "上次核对失败，请打开桌面应用重新核对。"
+      : client?.pending || client?.status === "syncing" || client?.detaching
+        ? unconfirmed
+        : undefined);
+  return { standby: owner, checked: client?.checked, error };
+}
 type Incoming = {
   type: string;
   canOpenDesktop?: boolean;
@@ -44,6 +58,7 @@ export default defineBackground(() => {
   let pairing: Pair | undefined;
   let revokedId: string | undefined;
   let reconnect: ReturnType<typeof setTimeout> | undefined;
+  let standby = false;
   let delay = 1000;
   let connected = false;
   let canOpenDesktop = false;
@@ -147,7 +162,7 @@ export default defineBackground(() => {
   function schedule(wait = 300) {
     dirty = true;
     clearTimeout(timer);
-    if (!ws && reconnect === undefined) void connect();
+    if (!ws && reconnect === undefined && !standby) void connect();
     timer = setTimeout(() => {
       if (dirty) enqueue(scan);
     }, wait);
@@ -344,6 +359,21 @@ export default defineBackground(() => {
       return false;
     }
   }
+  // A sleeping MV3 worker cannot rely on a long setTimeout. Use a separate
+  // alarm so the normal five-minute bookmark check stays independent.
+  function enterStandby(info: Standby) {
+    if (!standby) {
+      standby = true;
+      void chrome.alarms.create("standby", { periodInMinutes: 1 });
+    }
+    badge(info.error ? "!" : "", info.error ? "#b45309" : undefined);
+    // Serialize the last client update and any subsequent credential reset.
+    queue = queue.then(() => publish(info));
+  }
+  function leaveStandby() {
+    standby = false;
+    void chrome.alarms.clear("standby");
+  }
   function waitForHub(since?: number, shutdown = false) {
     const now = Date.now();
     const waitingSince = since && since <= now ? since : now;
@@ -376,20 +406,47 @@ export default defineBackground(() => {
       // before reading credentials or scanning for the new session.
       await queue;
       if (epoch !== generation || ws) return;
-      const stored = await chrome.storage.local.get(["pair", "previous", "info"]);
+      const stored = await chrome.storage.local.get(["pair", "info"]);
       if (epoch !== generation || ws) return;
       pairing = stored.pair as Pair | undefined;
-      previous = (stored.previous as string[]) || [];
       if (!pairing) return;
       const owner = pairing.id;
-      const info = stored.info as { revokedId?: string; waitingSince?: number } | undefined;
-      if (owner === revokedId || owner === info?.revokedId) {
+      const info = stored.info as SavedInfo | Standby | undefined;
+      const sleeping = info && "standby" in info ? info : undefined;
+      const waiting = info && !("standby" in info) ? info : undefined;
+      if (owner === revokedId || owner === waiting?.revokedId) {
         badge("!", "#b45309");
         return;
       }
       const ready = await hubReady();
       if (epoch !== generation || ws) return;
-      if (!ready) return waitForHub(info?.waitingSince);
+      if (!ready) {
+        if (sleeping?.standby === owner) {
+          lastInfo = JSON.stringify(sleeping);
+          return enterStandby(sleeping);
+        }
+        // A browser that quit first never received the Hub close frame.
+        // A recorded connection loss, in contrast, has waitingSince and
+        // must keep its original warning deadline across worker restarts.
+        const previousClient = waiting?.client;
+        if (
+          previousClient?.id === owner &&
+          !waiting?.waitingSince &&
+          ["synced", "paused", "blocked"].includes(previousClient.status)
+        ) {
+          const journal = await journalHeader();
+          if (epoch !== generation || ws) return;
+          return enterStandby(standbyInfo(owner, previousClient, journal ? unconfirmed : undefined));
+        }
+        return waitForHub(waiting?.waitingSince);
+      }
+      // The full list of bookmark IDs is needed only for a live session.
+      const cache = await chrome.storage.local.get("previous");
+      if (epoch !== generation || ws) return;
+      previous = (cache.previous as string[]) || [];
+      if (standby || sleeping) leaveStandby();
+      let lastClient: Client | undefined;
+      let failure: string | undefined;
       let accepted = false,
         rejected = false,
         revoking = false;
@@ -432,7 +489,13 @@ export default defineBackground(() => {
           return;
         }
         if (data.paused !== undefined) paused = data.paused;
-        if (data.client) blocked = !!data.client.issue;
+        if (data.client) {
+          lastClient = data.client;
+          blocked = !!data.client.issue;
+          failure = undefined;
+        }
+        if (data.type === "error") failure = data.message || "同步失败，请打开桌面应用核对。";
+        if (data.type === "plan") failure = unconfirmed;
         if (data.type === "revoked") {
           connected = false;
           revoking = true;
@@ -462,8 +525,12 @@ export default defineBackground(() => {
                 "桌面应用未确认此配对。原凭据已保留，请核对应用和目录。如已在桌面端解除配对，可在下方清除本地配对。",
             });
             backoff();
+          } else if (accepted && event.code === 1001 && event.reason === "Hub shutdown") {
+            enterStandby(standbyInfo(owner, lastClient, failure));
+            // A quick restart during an upgrade should still reconnect promptly.
+            reconnect = setTimeout(() => void connect(), 3000);
           } else {
-            waitForHub(accepted ? undefined : info?.waitingSince, accepted && event.code === 1001);
+            waitForHub(accepted ? undefined : waiting?.waitingSince, accepted && event.code === 1001);
           }
         }
       };
@@ -503,6 +570,7 @@ export default defineBackground(() => {
     if (editingCredentials) throw new Error("配对信息正在更新，请稍后重试。");
     if (message.type === "pair" && (pairing || ws)) throw new Error("已配对，请先解除原连接。");
     editingCredentials = true;
+    leaveStandby();
     generation++;
     clearTimeout(reconnect);
     reconnect = undefined;
@@ -588,6 +656,7 @@ export default defineBackground(() => {
   });
   chrome.runtime.onStartup.addListener(() => void connect());
   chrome.alarms.onAlarm.addListener((a) => {
+    if (a.name === "standby" && !ws) void connect();
     if (a.name === "check") schedule(0);
   });
   void chrome.alarms.create("check", { periodInMinutes: 5 });

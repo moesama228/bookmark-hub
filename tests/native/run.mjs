@@ -158,7 +158,9 @@ async function start({ binary, dir, id }) {
     const active = sockets.filter((s) => s.readyState === WebSocket.OPEN);
     const closing = active.map(
       (s) =>
-        new Promise((resolve) => s.addEventListener("close", (e) => resolve(e.code), { once: true })),
+        new Promise((resolve) =>
+          s.addEventListener("close", (e) => resolve([e.code, e.reason]), { once: true }),
+        ),
     );
     if (proc.exitCode === null && !proc.signalCode) {
       if (fromMenu) proc.stdin.write('{"do":"mainMenu","value":"退出 Bookmark Hub"}\n');
@@ -173,12 +175,12 @@ async function start({ binary, dir, id }) {
       throw e;
     }
     assert.equal(status[0], 0, "native exit");
-    const codes = await timed(Promise.all(closing), 2000, "shutdown notification");
+    const frames = await timed(Promise.all(closing), 2000, "shutdown notification");
     assert.deepEqual(
-      codes,
-      active.map(() => 1001),
+      frames,
+      active.map(() => [1001, "Hub shutdown"]),
     );
-    if (codes.length) console.log("Received graceful shutdown on", codes.length, "connections");
+    if (frames.length) console.log("Received graceful shutdown on", frames.length, "connections");
   }
   try {
     assert.deepEqual(await timed(receive(), 15000, "boot"), { boot: id, port });

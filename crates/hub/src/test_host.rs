@@ -32,8 +32,22 @@ async fn main() -> anyhow::Result<()> {
     });
     let wake = hub.clone();
     let wake_key = key.clone();
+    let shutdown = hub.clone();
+    let shutdown_key = key.clone();
     let app = hub
         .router()
+        .route(
+            "/test/shutdown",
+            post(move |headers: HeaderMap| async move {
+                if headers.get("x-test-key").and_then(|v| v.to_str().ok())
+                    != Some(shutdown_key.as_str())
+                {
+                    return StatusCode::FORBIDDEN;
+                }
+                shutdown.shutdown().await;
+                StatusCode::NO_CONTENT
+            }),
+        )
         .route(
             "/test/wake",
             post(move |headers: HeaderMap| async move {
