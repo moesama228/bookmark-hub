@@ -9,7 +9,25 @@ import {
   ChevronLeft,
   ChevronRight,
 } from "lucide-react";
-import type { BrowserName } from "../../../packages/protocol";
+import { statusText, type BrowserName, type Client, type Status } from "../../../packages/protocol";
+import { offlineLabel } from "./presentation";
+
+export function BrowserStatus({
+  client,
+  data,
+  percent,
+}: {
+  client: Client;
+  data: Status;
+  percent?: number;
+}) {
+  return (
+    <span className={"status " + (client.verifyFailed ? "blocked" : client.status)}>
+      {client.verifyFailed ? "核对失败" : (offlineLabel(client, data) ?? statusText[client.status])}
+      {percent !== undefined && " " + percent + "%"}
+    </span>
+  );
+}
 
 const icons = import.meta.glob<string>("/public/browsers/*.png", {
   eager: true,

@@ -1018,6 +1018,33 @@ fn desktop_changes_cover_non_revision_actions_but_not_status_reads() {
 }
 
 #[test]
+fn menu_distinguishes_offline_lag_without_changing_sync_status() {
+    let hub = Hub::open(":memory:").unwrap();
+    let (mut s, id, mut raw) = configured(4);
+    let mut other = s.clients[0].clone();
+    other.id = Uuid::new_v4();
+    other.name = "Chrome".into();
+    s.clients.push(other);
+    let stream = hub.indicator().unwrap();
+    let mut core = hub.lock().unwrap();
+    core.online.insert(id, id);
+    core.save(s.clone(), &[]).unwrap();
+    assert_eq!(stream.borrow().clients[1].status, "offline");
+    assert!(stream.borrow().online_synced);
+    raw[0].title = "edited".into();
+    scan(&mut s, id, raw, 2);
+    core.save(s.clone(), &[]).unwrap();
+    assert_eq!(stream.borrow().clients[1].status, "behind");
+    assert!(stream.borrow().online_synced);
+    assert_eq!(stream.borrow().review, 0);
+    assert_eq!(core.state.clients[1].status(false, false, 2), "offline");
+    s.seed = Some(id);
+    core.save(s, &[]).unwrap();
+    assert_eq!(stream.borrow().clients[1].status, "offline");
+    assert!(!stream.borrow().online_synced);
+}
+
+#[test]
 fn menu_reports_only_actionable_incidents_and_keeps_their_identity() {
     let hub = Hub::open(":memory:").unwrap();
     let (mut s, id, _) = configured(3);

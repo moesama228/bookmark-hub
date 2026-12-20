@@ -223,8 +223,8 @@ function App() {
           }}
         />
       )}
-      {current && (
-        <Details locked={!!data?.initialSource} c={current} close={close} preview={preview} run={run} />
+      {data && current && (
+        <Details data={data} c={current} close={close} preview={preview} run={run} />
       )}
       {data && dialog?.kind === "preview" && (
         <Review

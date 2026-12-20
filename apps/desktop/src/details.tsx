@@ -1,24 +1,24 @@
 import { useState } from "react";
 import { Unplug, ChevronRight } from "lucide-react";
-import type { Client, Operation } from "../../../packages/protocol";
-import { statusText } from "../../../packages/protocol";
+import type { Client, Operation, Status } from "../../../packages/protocol";
 import { canReview, storage, folder, writeProgress } from "./presentation";
 import { errorText, when } from "./api";
-import { BrowserIcon, Modal, Warning } from "./ui";
+import { BrowserIcon, BrowserStatus, Modal, Warning } from "./ui";
 import { ConnectorManager } from "./pairing";
 export function Details({
-  locked,
+  data,
   c,
   close,
   preview,
   run,
 }: {
-  locked: boolean;
+  data: Status;
   c: Client;
   close: () => void;
   preview: (op: Operation) => void;
   run: (type: string, args?: object) => Promise<void>;
 }) {
+  const locked = !!data.initialSource;
   const progress = writeProgress(c);
   const [forget, setForget] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -105,9 +105,7 @@ export function Details({
               <b>{folder(c.root)}</b>
               <p>{storage(c.root)} · 只同步目录内的内容</p>
             </div>
-            <span className={"status " + (c.verifyFailed ? "blocked" : c.status)}>
-              {c.verifyFailed ? "核对失败" : statusText[c.status]}
-            </span>
+            <BrowserStatus client={c} data={data} />
           </div>
           {progress && (
             <div

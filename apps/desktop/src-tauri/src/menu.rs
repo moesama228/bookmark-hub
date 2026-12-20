@@ -53,6 +53,12 @@ fn menu_status(s: &Indicator) -> (String, Option<&'static str>) {
         return ("尚未添加浏览器".into(), None);
     }
     if s.connected < s.paired {
+        if s.online_synced {
+            return (
+                format!("在线浏览器已同步 · {} 个离线", s.paired - s.connected),
+                None,
+            );
+        }
         return (
             format!("已连接 {} / {} 个浏览器", s.connected, s.paired),
             None,
@@ -69,7 +75,8 @@ fn status_item(status: Option<&str>) -> (&'static str, NativeIcon) {
         Some("failed") => ("核对失败", NativeIcon::StatusUnavailable),
         Some("blocked") => ("需要处理", NativeIcon::StatusUnavailable),
         Some("pending") => ("待合并", NativeIcon::StatusPartiallyAvailable),
-        Some("offline") => ("等待连接", NativeIcon::StatusNone),
+        Some("offline") => ("离线", NativeIcon::StatusNone),
+        Some("behind") => ("离线 · 待同步", NativeIcon::StatusNone),
         Some("paused") => ("已暂停", NativeIcon::StatusNone),
         Some("synced") => ("已同步", NativeIcon::StatusAvailable),
         Some("detaching") => ("单端还原中", NativeIcon::StatusPartiallyAvailable),
@@ -377,6 +384,11 @@ mod tests {
         state.paired = 3;
         state.connected = 2;
         assert_eq!(menu_status(&state).0, "已连接 2 / 3 个浏览器");
+        state.online_synced = true;
+        assert_eq!(menu_status(&state).0, "在线浏览器已同步 · 1 个离线");
+        assert_eq!(super::status_item(Some("behind")).0, "离线 · 待同步");
+        assert_eq!(super::status_item(Some("offline")).0, "离线");
+        state.online_synced = false;
         state.connected = 3;
         assert_eq!(menu_status(&state).0, "正在核对书签");
         state.ready = 3;

@@ -16,9 +16,9 @@ import {
   ArchiveRestore,
   Monitor,
 } from "lucide-react";
-import { statusText, type Client, type Operation, type Status } from "../../../packages/protocol";
+import type { Client, Operation, Status } from "../../../packages/protocol";
 import { when } from "./api";
-import { BrowserIcon } from "./ui";
+import { BrowserIcon, BrowserStatus, Warning } from "./ui";
 import {
   browsers,
   canReview,
@@ -29,7 +29,6 @@ import {
   writeProgress,
 } from "./presentation";
 import { mismatches } from "./connectorVersion";
-import { Warning } from "./ui";
 import { Latest } from "./activity";
 
 type Props = {
@@ -91,6 +90,7 @@ function SyncedIcon() {
 
 const glyphs = {
   synced: SyncedIcon,
+  onlineSynced: SyncedIcon,
   checking: RefreshCw,
   offline: MonitorOff,
   paused: CirclePause,
@@ -103,7 +103,7 @@ const glyphs = {
 function Seal({ state }: { state: Summary["state"] }) {
   const Icon = glyphs[state];
   return (
-    <span className={"seal " + state} aria-hidden="true">
+    <span className={"seal " + (state === "onlineSynced" ? "synced" : state)} aria-hidden="true">
       <Icon className={state === "checking" ? "spin" : undefined} />
     </span>
   );
@@ -194,10 +194,9 @@ function Controls({
   }
 }
 
-function BrowserRow({ client: c, open }: { client: Client; open: () => void }) {
+function BrowserRow({ client: c, data, open }: { client: Client; data: Status; open: () => void }) {
   const name = folder(c.root);
   const progress = writeProgress(c);
-  const state = c.verifyFailed ? "blocked" : c.status;
   const isTime = !c.pending && c.status !== "pending" && !c.verifyFailed && !c.issue;
   const secondary = c.pending
     ? c.pending + " 项待应用"
@@ -227,14 +226,16 @@ function BrowserRow({ client: c, open }: { client: Client; open: () => void }) {
         </span>
       ) : (
         <span className="last-check" title={isTime ? "上次核对" : undefined}>
+          {isTime && c.revision > 0 && (
+            <>
+              <span className="sr-only">书签版本 </span>v{c.revision} ·{" "}
+            </>
+          )}
           {isTime && <span className="sr-only">上次核对 </span>}
           {secondary}
         </span>
       )}
-      <span className={"status " + state}>
-        {c.verifyFailed ? "核对失败" : statusText[c.status]}
-        {progress && " " + progress.percent + "%"}
-      </span>
+      <BrowserStatus client={c} data={data} percent={progress?.percent} />
       <ChevronRight />
     </button>
   );
@@ -259,13 +260,20 @@ export function Overview(props: Props) {
         <Seal state={model.state} />
         <div className="summary-copy">
           <h1 aria-live="polite">{model.title}</h1>
-          {!model.description && (
-            <p className="totals">
-              <Bookmark />
-              {data.bookmarks} 个书签
-              <Folder />
-              {data.folders} 个文件夹
+          {model.state === "onlineSynced" ? (
+            <p className="totals" title="离线浏览器重新连接后会自动核对。">
+              <span className="sr-only">最新书签版本 </span>
+              {model.totals}
             </p>
+          ) : (
+            !model.description && (
+              <p className="totals">
+                <Bookmark />
+                {data.bookmarks} 个书签
+                <Folder />
+                {data.folders} 个文件夹
+              </p>
+            )
           )}
         </div>
         <div className="actions">
@@ -307,7 +315,7 @@ export function Overview(props: Props) {
           </div>
           <div className="list clients">
             {clients.map((c) => (
-              <BrowserRow client={c} open={() => details(c.id)} key={c.id} />
+              <BrowserRow data={data} client={c} open={() => details(c.id)} key={c.id} />
             ))}
           </div>
           {mixedRoots(clients) && (

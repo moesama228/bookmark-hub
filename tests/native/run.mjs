@@ -61,6 +61,10 @@ function socket(auth, all, root = scope, emptyTarget = false, connectorVersion =
     ws,
     count: () => snapshots,
     offer: () => offer,
+    renameFirst() {
+      observed = observed.map((n, i) => (i === 0 ? { ...n, title: "单端编辑" } : n));
+      send();
+    },
     finish() {
       assert(plan);
       observed = tree;
@@ -560,6 +564,7 @@ export async function exercise(test) {
     // Each socket already holds the original two synthetic links, so the
     // active center remains at v1 and does not require any emulated writes.
     const names = ["Edge", "Chrome", "Ego Lite"];
+    const peers = new Map();
     async function pairBrowsers(emptyChrome = false) {
       let target;
       for (const [index, name] of names.entries()) {
@@ -581,6 +586,7 @@ export async function exercise(test) {
         });
         assert.equal(pair.status, 200);
         const cli = socket(await pair.json(), app.sockets, root, emptyChrome && name === "Chrome");
+        peers.set(name, cli);
         if (name === "Chrome") target = cli;
         await waitFor(async () =>
           (await action("status")).clients.some((c) => c.name === name && c.status === "pending"),
@@ -714,6 +720,26 @@ export async function exercise(test) {
     assert(!(await win()).regular, "reopening the app must not undo menu-only mode");
     assert.deepEqual(await action("history"), originalHistory);
     assert((await action("status")).clients.every((c) => c.status === "synced"));
+    peers.get("Chrome").ws.close();
+    peers.get("Edge").ws.close();
+    await app.menu("open");
+    await expect((d) => d.text.includes("在线浏览器已同步") && d.text.includes("v1 · 在线 1 · 离线 2"));
+    await waitFor(async () => (await command("tray")).Chrome.label === "Chrome\t离线");
+    assert.deepEqual(await action("history"), originalHistory);
+    peers.get("Ego Lite").renameFirst();
+    await expect((d) => d.text.includes("v2 · 在线 1 · 离线 2") && d.text.includes("离线 · 待同步"));
+    await waitFor(async () => {
+      const tray = await command("tray");
+      return names.every(
+        (name) => tray[name].label === name + "\t" + (name === "Ego Lite" ? "已同步" : "离线 · 待同步"),
+      );
+    });
+    await capture("one-online");
+    const after = await action("history");
+    assert.equal(after.length, originalHistory.length + 1);
+    assert.deepEqual(after.slice(1), originalHistory);
+    originalHistory = after;
+    console.log("Single online edit, tray lag, WebKit status and previous snapshots verified");
     console.log(
       "Silent paired launch, notification deduplication, click and cleanup passed",
       report.restart,

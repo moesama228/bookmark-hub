@@ -209,8 +209,60 @@ try {
   delete state.initialSource;
   changes.emit("changed");
   await ui.getByRole("heading", { name: "已同步", exact: true }).waitFor();
-  await ui.emulateMedia({ colorScheme: "light" });
+  const allOnline = structuredClone(state);
+  state.revision = 350;
+  state.clients.forEach((c, i) =>
+    Object.assign(c, {
+      revision: i === 0 ? 100 : 350,
+      online: i === 2,
+      fresh: i === 2,
+      status: i === 2 ? "synced" : "offline",
+    }),
+  );
+  changes.emit("changed");
+  const heading = (name) => ui.getByRole("heading", { name, exact: true }).waitFor();
+  await heading("在线浏览器已同步");
+  const summary = ui.locator(".summary p");
+  await summary.filter({ hasText: "v350 · 在线 1 · 离线 2" }).waitFor();
+  assert.equal(await summary.count(), 1);
+  assert.match(await summary.getAttribute("title"), /重新连接后会自动核对/);
+  await summary.click();
+  const rows = ui.locator("button.client");
+  assert.deepEqual(await rows.locator(".status").allTextContents(), ["离线 · 待同步", "离线", "已同步"]);
+  assert.match(await rows.first().innerText(), /v100/);
+  assert(await button("立即核对").isEnabled());
+  await verifyProgress("one-online-dark");
   await ui.setViewportSize({ width: 640, height: 520 });
+  await ui.emulateMedia({ colorScheme: "light" });
+  await verifyProgress("one-online-compact");
+  await rows.first().focus();
+  await ui.keyboard.press("Enter");
+  await ui.locator("dialog .status").getByText("离线 · 待同步").waitFor();
+  await ui
+    .locator("dialog")
+    .getByText(/重新连接后会自动核对/)
+    .waitFor();
+  await verifyProgress("offline-detail");
+  await ui.keyboard.press("Escape");
+  state.revision = state.clients[2].revision = 123456;
+  changes.emit("changed");
+  await summary.filter({ hasText: "v123456 · 在线 1 · 离线 2" }).waitFor();
+  assert(
+    await ui
+      .locator(".summary .totals")
+      .evaluate((el) => el.clientHeight <= parseFloat(getComputedStyle(el).lineHeight) + 1),
+    "the connection summary should fit a six-digit version in the smallest window",
+  );
+  Object.assign(state.clients[2], { online: false, fresh: false, status: "offline" });
+  changes.emit("changed");
+  await heading("等待浏览器连接");
+  assert(await button("立即核对").isDisabled());
+  Object.assign(state.clients[0], { online: true, status: "reading" });
+  changes.emit("changed");
+  await heading("正在核对书签");
+  Object.assign(state, allOnline);
+  changes.emit("changed");
+  await heading("已同步");
   await ui.locator("button.client").filter({ hasText: "Ego Lite" }).click();
   await ui.locator("dialog summary").click();
   await button("复制扩展页地址 ego://extensions/").waitFor();
@@ -478,6 +530,7 @@ try {
   await click("关闭");
   assert.deepEqual(errors, []);
   const report = {
+    onlineOnlySync: true,
     transientImportProgress: true,
     stalePlanRemoved: true,
     retryRequiresNewConsent: true,

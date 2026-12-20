@@ -57,8 +57,13 @@ export function writeProgress(c: Client) {
   };
 }
 
-// A green overview requires every paired browser to have verified the revision.
-// A pending browser and one in recovery need different next actions.
+export function offlineLabel(c: Client, data: Status) {
+  if (c.online || c.status !== "offline") return;
+  return c.active && !c.detaching && !data.initialSource && c.revision < data.revision
+    ? "离线 · 待同步"
+    : "离线";
+}
+
 export function overview(data: Status) {
   const { clients, paused } = data;
   const issues = clients.filter((c) => c.verifyFailed || c.issue);
@@ -126,7 +131,8 @@ export function overview(data: Status) {
       title: "等待添加浏览器",
       description: "中心版本已保留，可随时重新连接。",
     } as const;
-  if (offline.length)
+  const online = clients.filter((c) => c.online);
+  if (!online.length || (data.initialSource && offline.length))
     return {
       state: "offline",
       title: "等待浏览器连接",
@@ -137,7 +143,7 @@ export function overview(data: Status) {
   if (
     data.initialSource ||
     busy ||
-    clients.some(
+    online.some(
       (c) =>
         c.status !== "synced" ||
         c.revision !== data.revision ||
@@ -147,5 +153,12 @@ export function overview(data: Status) {
     )
   )
     return { state: "checking", title: "正在核对书签", description: "" } as const;
+  if (offline.length)
+    return {
+      state: "onlineSynced",
+      title: "在线浏览器已同步",
+      totals: `v${data.revision} · 在线 ${online.length} · 离线 ${offline.length}`,
+      description: "",
+    } as const;
   return { state: "synced", title: "已同步", description: "" } as const;
 }

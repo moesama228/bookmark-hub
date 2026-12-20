@@ -53,6 +53,7 @@ struct Code {
 pub struct Indicator {
     pub paired: usize,
     pub ready: usize,
+    pub online_synced: bool,
     pub review: usize,
     pub paused: bool,
     pub connected: usize,
@@ -101,6 +102,19 @@ impl Core {
             let online = self.online.contains_key(&c.id);
             next.connected += usize::from(online);
             let status = c.status(online, s.paused, s.revision);
+            // This distinction is for the tray only. Keep the wire status unchanged.
+            let status = if c.verification_error.is_some() {
+                "failed"
+            } else if status == "offline"
+                && c.active
+                && !c.detaching
+                && s.seed.is_none()
+                && c.revision < s.revision
+            {
+                "behind"
+            } else {
+                status
+            };
             next.ready += usize::from(status == "synced");
             next.review += usize::from(
                 c.issue.is_some()
@@ -109,11 +123,7 @@ impl Core {
             );
             next.clients.push(BrowserIndicator {
                 name: c.name.clone(),
-                status: if c.verification_error.is_some() {
-                    "failed"
-                } else {
-                    status
-                },
+                status,
                 incident: c
                     .issue
                     .as_ref()
@@ -121,6 +131,11 @@ impl Core {
                     .or(c.verification_error),
             });
         }
+        next.online_synced = next.connected > 0
+            && next.ready == next.connected
+            && next.review == 0
+            && s.seed.is_none()
+            && s.clients.iter().all(|c| c.active && !c.detaching);
         self.indicator.send_if_modified(|current| {
             if *current == next {
                 return false;

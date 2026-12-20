@@ -48,6 +48,38 @@ test("overview only declares success for verified matching revisions", () => {
     assert.notEqual(state(patch).state, "synced", JSON.stringify(patch));
   }
 });
+test("only verified online browsers can report partial success while others are offline", () => {
+  const offline = { ...client, online: false, status: "offline", fresh: false, revision: 7 };
+  const mixed = (live = {}, idle = {}, extra = {}) =>
+    overview({
+      revision: 9,
+      clients: [
+        { ...offline, ...idle },
+        { ...client, id: "e", name: "Ego Lite", ...live },
+      ],
+      ...extra,
+    });
+  assert.equal(mixed().title, "在线浏览器已同步");
+  assert.equal(mixed().totals, "v9 · 在线 1 · 离线 1");
+  assert.equal(mixed().description, "");
+  assert.equal(mixed({}, { revision: 9 }).state, "onlineSynced");
+  assert.equal(mixed({ ...offline }).state, "offline");
+  for (const live of [
+    { status: "reading" },
+    { status: "syncing" },
+    { revision: 8 },
+    { checked: 0 },
+    { pending: 1 },
+    { fresh: false },
+  ])
+    assert.equal(mixed(live).state, "checking");
+  assert.equal(mixed({}, {}, { paused: true }).state, "paused");
+  assert.equal(mixed({}, {}, { initialSource: "e" }).state, "offline");
+  assert.equal(mixed({}, { issue: { kind: "delete" } }).state, "issue");
+  assert.equal(mixed({ verifyFailed: true }).state, "issue");
+  assert.equal(mixed({}, { detaching: true }).state, "restoring");
+  assert.equal(mixed({}, { active: false }).state, "join");
+});
 test("a pending, unreachable browser must not approve a first merge", () => {
   const pending = { ...client, status: "pending", active: false };
   const join = overview({
