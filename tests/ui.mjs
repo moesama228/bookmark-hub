@@ -84,6 +84,8 @@ try {
   await a.reload();
   await a.waitForSelector("#code");
   await shot("connector", a);
+  // An unidentified test browser must pass form validation before the Hub can reject the code.
+  await a.selectOption("#name", "Chrome");
   await a.fill("#code", "000000");
   await click("连接到 Bookmark Hub", a);
   await a.waitForSelector("#error");
