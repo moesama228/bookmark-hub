@@ -89,12 +89,37 @@ pub fn initialize(db: &Connection) -> Result<()> {
         status TEXT NOT NULL, elapsed INTEGER, reason TEXT NOT NULL DEFAULT '',
         PRIMARY KEY(entry,client)
     );
+    CREATE TABLE IF NOT EXISTS delivery_recovery(
+        entry INTEGER NOT NULL, client TEXT NOT NULL, revision INTEGER NOT NULL, confirmed_at INTEGER,
+        PRIMARY KEY(entry,client),
+        FOREIGN KEY(entry,client) REFERENCES delivery(entry,client) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS blocked_delivery ON delivery(client,entry) WHERE status='blocked';
     CREATE TABLE IF NOT EXISTS activity_link(
         entry INTEGER PRIMARY KEY REFERENCES activity(id) ON DELETE CASCADE,
         incident TEXT NOT NULL, inferred INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS by_incident ON activity_link(incident,entry);
     CREATE INDEX IF NOT EXISTS pending_delivery ON delivery(client,status) WHERE status='pending';")?;
+    Ok(())
+}
+// Keep the original hold intact. A later confirmation only covers committed
+// edits in this pairing and cycle, never the incident that caused the hold.
+pub(crate) fn record_recovery(
+    db: &Connection,
+    id: Uuid,
+    revision: u64,
+    confirmed_at: Option<u64>,
+) -> Result<()> {
+    db.execute(
+        "INSERT INTO delivery_recovery(entry,client,revision,confirmed_at)
+         SELECT d.entry,d.client,?2,?3 FROM delivery d JOIN activity a ON a.id=d.entry
+         WHERE d.client=?1 AND d.status='blocked' AND a.kind='edit'
+           AND a.revision BETWEEN 1 AND ?2
+           AND d.entry>(SELECT coalesce(max(last_event),0) FROM cycles)
+         ON CONFLICT(entry,client) DO NOTHING",
+        params![id.to_string(), revision, confirmed_at],
+    )?;
     Ok(())
 }
 fn insert(db: &Connection, event: &Event) -> Result<()> {
@@ -164,6 +189,7 @@ pub fn write(db: &Connection, batch: &Batch, now: u64) -> Result<()> {
                     THEN 'verified' ELSE 'caughtUp' END,elapsed=max(0,?2-(SELECT at FROM activity WHERE id=entry))
                     WHERE client=?3 AND status='pending' AND (SELECT revision FROM activity WHERE id=entry)<=?1",
                     params![rev,now,id.to_string()])?;
+                record_recovery(db, *id, *rev, Some(now))?;
             }
         }
     }
@@ -201,16 +227,29 @@ impl Store {
             AND (?1='' OR instr(lower(title),lower(?1))>0
              OR instr(lower(source),lower(?1))>0 OR hit IS NOT NULL) ORDER BY id DESC LIMIT ?3")?;
         let mut rows = stmt.query(params![query.trim(), related_to, limit.unwrap_or(-1)])?;
-        let mut results=self.0.prepare("SELECT client,name,root,status,elapsed,reason FROM delivery WHERE entry=? ORDER BY rowid")?;
+        let mut results = self.0.prepare(
+            "SELECT d.client,d.name,d.root,d.status,d.elapsed,d.reason,r.revision,r.confirmed_at
+            FROM delivery d LEFT JOIN delivery_recovery r ON r.entry=d.entry AND r.client=d.client
+            WHERE d.entry=? ORDER BY d.rowid",
+        )?;
         let mut out = vec![];
         while let Some(r) = rows.next()? {
             let id = r.get::<_, u64>(0)?;
+            let time = r.get::<_, u64>(1)?;
             let mut targets = vec![];
             let mut delivery = results.query([id])?;
             while let Some(t) = delivery.next()? {
                 let client = Uuid::parse_str(&t.get::<_, String>(0)?)?;
                 let mut status = t.get::<_, String>(3)?;
-                if status == "pending" {
+                let mut elapsed = t.get::<_, Option<u64>>(4)?;
+                let mut recovery = None;
+                if let Some(revision) = t.get::<_, Option<u64>>(6)? {
+                    status = "caughtUp".into();
+                    recovery = Some(json!({"revision":revision,"blockedAfter":elapsed}));
+                    elapsed = t
+                        .get::<_, Option<u64>>(7)?
+                        .map(|at| at.saturating_sub(time));
+                } else if status == "pending" {
                     if !online.contains_key(&client) {
                         status = "offline".into();
                     } else if paused {
@@ -218,7 +257,8 @@ impl Store {
                     }
                 }
                 targets.push(json!({"name":t.get::<_,String>(1)?,"root":t.get::<_,String>(2)?,"status":status,
-                    "elapsed":t.get::<_,Option<u64>>(4)?,"reason":t.get::<_,String>(5)?}));
+                    "online":online.contains_key(&client),"recovery":recovery,
+                    "elapsed":elapsed,"reason":t.get::<_,String>(5)?}));
             }
             out.push(json!({"cycle":r.get::<_,u64>(11)?,"incident":r.get::<_,Option<String>>(8)?,"inferred":r.get::<_,Option<bool>>(9)?.unwrap_or(false),"steps":r.get::<_,usize>(10)?,"id":id,"time":r.get::<_,u64>(1)?,"revision":r.get::<_,u64>(2)?,"kind":r.get::<_,String>(3)?,
               "source":r.get::<_,String>(4)?,"title":r.get::<_,String>(5)?,"note":r.get::<_,String>(6)?,"hit":r.get::<_,Option<String>>(7)?,"results":targets}));

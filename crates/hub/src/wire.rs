@@ -1251,6 +1251,46 @@ mod activity_tests {
         }
     }
     #[test]
+    fn blocked_recipient_catches_up_only_after_verified_readback() {
+        let (hub, edge, chrome, ego) = setup();
+        let mut c = hub.lock().unwrap();
+        c.online.remove(&chrome);
+        let mut raw = c.state.clients[0].observed.clone().unwrap();
+        observe(&mut c, ego, vec![]);
+        raw[0].title = "first edit".into();
+        observe(&mut c, edge, raw.clone());
+        raw[0].title = "second edit".into();
+        observe(&mut c, edge, raw.clone());
+        let before = activity(&mut c);
+        assert_eq!(before[0]["results"][2]["status"], "blocked");
+        let history = c.action(Action::History).unwrap();
+        observe(&mut c, ego, raw);
+        let log = activity(&mut c);
+        for i in 0..2 {
+            let r = &log[i]["results"][2];
+            assert_eq!(r["status"], "caughtUp");
+            assert_eq!(r["reason"], before[i]["results"][2]["reason"]);
+            assert_eq!(r["recovery"]["revision"], 3);
+            assert_eq!(
+                r["recovery"]["blockedAfter"],
+                before[i]["results"][2]["elapsed"]
+            );
+            assert!(r["elapsed"].is_number());
+            assert_eq!(log[i]["results"][1]["status"], "offline");
+            assert_eq!(log[i]["results"][0]["status"], "verified");
+        }
+        assert_eq!(log[2], before[2]);
+        assert_eq!(log[2]["kind"], "blocked");
+        assert_eq!(log[2]["results"][2]["status"], "blocked");
+        assert_eq!(c.action(Action::History).unwrap(), history);
+        assert_eq!(c.action(Action::Recent).unwrap()[0], log[0]);
+        assert_eq!(
+            c.action(Action::ActivityTrail { id: 2 }).unwrap()[0],
+            log[1]
+        );
+    }
+
+    #[test]
     fn offline_catchup_never_claims_skipped_versions_were_written() {
         let (hub, a, b, _) = setup();
         let mut c = hub.lock().unwrap();

@@ -1,5 +1,5 @@
 .event-row {
-  grid-template-columns: minmax(0, 1fr) 90px 92px 16px;
+  grid-template-columns: minmax(0, 1fr) 100px 92px 16px;
 }
 .event-row .outcome,
 .event-row .elapsed {
@@ -32,7 +32,7 @@
 }
 @media (max-width: 710px), (max-height: 570px) {
   .event-row {
-    grid-template-columns: minmax(0, 1fr) 68px 82px 14px;
+    grid-template-columns: minmax(0, 1fr) 96px 82px 14px;
   }
   .latest .event-row {
     padding-block: 10px;
@@ -284,6 +284,7 @@ summary::-webkit-details-marker {
   color: var(--secondary);
 }
 .receipt-status.verified,
+.receipt-status.caughtUp,
 .receipt-status.restored {
   color: var(--green);
 }

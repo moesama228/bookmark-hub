@@ -145,6 +145,25 @@ test("the visible cancel title is searchable without dropping or duplicating rea
   assert.deepEqual(await searchLog("取消", async () => [canceled]), [canceled]);
   assert.deepEqual(await searchLog("取消配对", read), [edit]);
 });
+test("committed edits distinguish held recipients, offline wait and confirmed catch-up", () => {
+  const verified = { status: "verified", online: true };
+  const offline = { status: "offline", online: false };
+  const blocked = { status: "blocked", online: true };
+  const caughtUp = { status: "caughtUp", online: true };
+  const result = (...results) => status({ kind: "edit", results });
+  assert.deepEqual(result(verified, blocked, offline), ["issue", "部分受阻"]);
+  assert.deepEqual(result(verified, caughtUp, offline), ["waiting", "在线端已同步"]);
+  assert.deepEqual(result(verified, offline), ["waiting", "在线端已同步"]);
+  assert.equal(result({ ...verified, online: false }, offline)[1], "等待连接");
+  assert.equal(result(verified, offline, { status: "pending" })[1], "核对中");
+  assert.equal(result(verified, offline, { status: "paused" })[1], "暂停中");
+  assert.equal(result(verified, offline, { status: "failed" })[1], "失败");
+  assert.equal(result(verified, offline, { status: "unpaired" })[1], "配对已解除");
+  assert.deepEqual(result(verified, caughtUp), ["success", "已追平"]);
+  assert.deepEqual(result(verified, verified), ["success", "已同步"]);
+  assert.equal(status({ kind: "blocked", results: [blocked, verified] })[1], "已拦截");
+  assert.equal(status({ kind: "scan", results: [verified, offline] })[1], "等待连接");
+});
 test("incomplete delivery is never counted as a completed duration", () => {
   const receipt = { status: "verified", elapsed: 54 };
   assert.equal(

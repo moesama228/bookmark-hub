@@ -129,6 +129,8 @@ export const protocol = 1;
 export type Delivery = {
   name: BrowserName;
   root: string;
+  online?: boolean;
+  recovery?: { revision: number; blockedAfter: number | null } | null;
   status:
     | "read"
     | "verified"

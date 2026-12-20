@@ -20,12 +20,20 @@ export function status(e: Activity) {
   if (e.kind === "legacy") return ["legacy", "旧版记录"];
   if (e.kind === "cancel") return ["other", "已取消"];
   if (e.kind === "failed" || has("failed")) return ["issue", "失败"];
+  if (e.kind === "edit" && has("blocked")) return ["issue", "部分受阻"];
   if (e.kind === "blocked" || has("blocked")) return ["issue", "已拦截"];
   if (e.kind === "pause" || e.kind === "deferred" || has("suspended")) return ["other", "已暂停"];
-  if (has("offline")) return ["waiting", "等待连接"];
+  if (e.kind !== "edit" && has("offline")) return ["waiting", "等待连接"];
   if (has("paused")) return ["waiting", "暂停中"];
   if (has("pending")) return ["waiting", "核对中"];
   if (has("unpaired") && e.kind !== "unpair") return ["other", "配对已解除"];
+  if (has("offline")) {
+    const confirmed = (r: Delivery) => r.status === "verified" || r.status === "caughtUp";
+    const onlineDone =
+      e.results.some((r) => r.online && confirmed(r)) &&
+      e.results.every((r) => r.status === "offline" || confirmed(r));
+    return ["waiting", onlineDone ? "在线端已同步" : "等待连接"];
+  }
   if (has("caughtUp")) return ["success", "已追平"];
   return ["success", e.kind === "edit" ? "已同步" : "已完成"];
 }

@@ -152,14 +152,30 @@ function Receipts({ entry }: { entry: Activity }) {
           <div key={r.name} className="receipt">
             <BrowserIcon name={r.name} />
             <b>{r.name}</b>
-            <span className={"receipt-status " + r.status}>{labels[r.status]}</span>
-            {r.reason && <p className="reason">{r.reason}</p>}
+            <span className={"receipt-status " + r.status}>
+              {r.recovery
+                ? "已追平 · v" + r.recovery.revision
+                : entry.kind === "edit" && r.status === "blocked"
+                  ? "同步受阻"
+                  : labels[r.status]}
+            </span>
+            {r.reason && !r.recovery && <p className="reason">{r.reason}</p>}
           </div>
         ))}
       </div>
-      {entry.results.some((r) => r.status === "caughtUp") && (
-        <p>已确认后续版本，无法确定中间版本是否逐一写入。</p>
+      {entry.results.map(
+        (r) =>
+          r.recovery && (
+            <p key={r.name}>
+              {r.name} {r.recovery.blockedAfter !== null && when(entry.time + r.recovery.blockedAfter)}{" "}
+              曾受阻。
+              {r.reason && "当时的提示为「" + r.reason + "」"}
+            </p>
+          ),
       )}
+      {entry.results.some(
+        (r) => r.status === "caughtUp" && (!r.recovery || r.recovery.revision > entry.revision),
+      ) && <p>已确认后续版本，无法确定中间版本是否逐一写入。</p>}
     </section>
   );
 }

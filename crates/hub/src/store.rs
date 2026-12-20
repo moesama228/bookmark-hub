@@ -71,6 +71,17 @@ impl Store {
         } else if version == 3 {
             activity::link_v3(&tx, &state)?;
         }
+        // Older logs retained only the last verified revision. Its latest
+        // check time cannot tell us when the original hold first cleared.
+        for c in &state.clients {
+            if c.active
+                && !c.detaching
+                && c.checked > 0
+                && (1..=state.revision).contains(&c.revision)
+            {
+                activity::record_recovery(&tx, c.id, c.revision, None)?;
+            }
+        }
         let compact = version < 6 && snapshots::migrate(&tx)?;
         tx.commit()?;
         // Failure to shrink a file (e.g. low disk space) leaves reusable pages.

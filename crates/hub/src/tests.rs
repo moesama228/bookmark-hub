@@ -755,6 +755,77 @@ fn activity_survives_restart_without_touching_backups_or_recording_secrets() {
 }
 
 #[test]
+fn old_holds_require_same_cycle_pairing_and_verified_revision() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("holds.sqlite");
+    let (mut state, id, _) = configured(4);
+    state.revision = 3;
+    state.clients[0].revision = 2;
+    state.clients[0].checked = 500;
+    let mut held = state.clients[0].clone();
+    held.hold("return", "original reason");
+    let mut other = held.clone();
+    other.id = Uuid::new_v4();
+    let (mut store, _) = Store::open(&path).unwrap();
+    for (kind, rev, client) in [
+        ("edit", 1, &held), // archived cycle
+        ("blocked", 1, &held),
+        ("edit", 1, &other), // same display name, different pairing
+        ("edit", 3, &held),
+        ("edit", 2, &held),
+    ] {
+        let mut event = activity::Event::new(100, rev, kind, "Chrome", "test");
+        event.target(client, "blocked");
+        store.record(event).unwrap();
+    }
+    store.0.execute_batch("INSERT INTO cycles VALUES(0,1); UPDATE delivery SET elapsed=32; DROP TABLE delivery_recovery;").unwrap();
+    let backup = model::Snapshot::local(&held, 2, rows(4), &state.tree, "test", true, false);
+    store.save(&state, &[backup], 500).unwrap();
+    let history = store.history().unwrap();
+    drop(store);
+    for _ in 0..2 {
+        let (mut store, restored) = Store::open(&path).unwrap();
+        assert_eq!(restored.clients[0].id, id);
+        assert_eq!(store.history().unwrap(), history);
+        assert_eq!(store.snapshot(1).unwrap(), rows(4));
+        let read = |store: &Store| {
+            store
+                .activity("", None, &HashMap::new(), false, None)
+                .unwrap()
+        };
+        let log = read(&store);
+        assert_eq!(log.as_array().unwrap().len(), 5);
+        let result = &log[0]["results"][0];
+        assert_eq!(result["reason"], "original reason");
+        assert_eq!(result["status"], "caughtUp");
+        assert_eq!(result["recovery"], json!({"revision":2,"blockedAfter":32}));
+        assert!(result["elapsed"].is_null());
+        for i in 1..5 {
+            assert_eq!(log[i]["results"][0]["status"], "blocked");
+        }
+        store
+            .record_batch(activity::Batch {
+                receipt: Some(activity::Receipt::Verified(id, 2)),
+                event: None,
+            })
+            .unwrap();
+        assert_eq!(read(&store), log);
+    }
+    let (store, _) = Store::open(&path).unwrap();
+    store
+        .0
+        .execute("DELETE FROM activity WHERE id=5", [])
+        .unwrap();
+    let count: u64 = store
+        .0
+        .query_row("SELECT count(*) FROM delivery_recovery", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[test]
 fn migration_infers_only_known_changes_without_inventing_receipts() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("v2.sqlite");
