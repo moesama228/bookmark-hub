@@ -12,7 +12,17 @@ import type { Activity, ActivityChange, BrowserName, ChangePoint } from "../../.
 import { control, errorText, when } from "./api";
 import { BrowserIcon, Modal, Spinner, Warning } from "./ui";
 import { browsers } from "./presentation";
-import { actionName, duration, held, labels, logTitle, related, status, total } from "./activityModel";
+import {
+  type LogEntry,
+  actionName,
+  duration,
+  held,
+  labels,
+  logTitle,
+  related,
+  status,
+  total,
+} from "./activityModel";
 
 function Point({ point, label, showPath }: { point: ChangePoint; label: string; showPath: boolean }) {
   return (
@@ -80,7 +90,7 @@ function Change({ item }: { item: ActivityChange }) {
 
 type Timeline = { rows: Activity[]; entry: Activity; choose: (id: number) => void };
 function Trail({ rows, entry, choose }: Timeline) {
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(!!entry.bookmark);
   const pair = related(rows, entry);
   const items = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -108,6 +118,8 @@ function Trail({ rows, entry, choose }: Timeline) {
               {pair.next ? "后续处理" : "起因"} · <b>{actionName(pair.event)}</b>
               {pair.next && <span> · {status(pair.event)[1]}</span>}
             </>
+          ) : entry.bookmark ? (
+            "收藏过程 · " + rows.length + " 步"
           ) : (
             "事件经过 · " + rows.length + " 条"
           )}
@@ -315,15 +327,17 @@ export function Detail({
   close,
   refresh,
 }: {
-  entry: Activity;
+  entry: LogEntry;
   close: () => void;
   refresh: string;
 }) {
-  const [rows, setRows] = useState<Activity[]>([]);
+  const [trail, setRows] = useState<Activity[]>([]);
+  const rows = initial.events ?? trail;
   const [active, choose] = useState(initial.id);
   const [trailError, setTrailError] = useState("");
   useEffect(() => {
     let live = true;
+    if (initial.events) return;
     control<Activity[]>("activityTrail", { id: initial.id })
       .then((list) => {
         if (!live) return;
@@ -337,7 +351,7 @@ export function Detail({
     return () => {
       live = false;
     };
-  }, [initial.id, initial.incident, refresh]);
+  }, [initial.id, initial.incident, initial.events, refresh]);
   const entry = rows.find((r) => r.id === active) ?? initial;
   return (
     <Modal title="操作详情" close={close} wide>

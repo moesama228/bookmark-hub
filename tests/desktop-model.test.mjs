@@ -285,3 +285,85 @@ test("verified progress keeps the overview busy until the final source check", a
     "正在导入书签",
   );
 });
+
+function bookmarkStep(id, added, name, extra = {}) {
+  return {
+    id,
+    cycle: 1,
+    revision: id + 1,
+    time: 1000 * id,
+    kind: "edit",
+    title: (added ? "新增" : "修改") + "「" + name + "」",
+    bookmark: { id: "a", added, name },
+    source: "Edge",
+    results: [{ name: "Edge", status: "verified", elapsed: 25 }],
+    ...extra,
+  };
+}
+
+test("bookmark creation shows the final name with the original steps and receipts", async () => {
+  const add = bookmarkStep(1, true, "默认名称");
+  const rename = bookmarkStep(2, false, "阅读");
+  const move = bookmarkStep(3, false, "阅读", { title: "移动「阅读」", time: 11000 });
+  const log = await searchLog("", async () => [move, rename, add]);
+  assert.deepEqual(log.map(logTitle), ["新增「阅读」"]);
+  assert.deepEqual(log[0].events, [add, rename, move]);
+  assert.equal(total(log[0]), 10025);
+  assert.equal(move.title, "移动「阅读」");
+});
+
+test("bookmark grouping stops at other identities, interruptions and the original deadline", async () => {
+  const add = bookmarkStep(1, true, "A");
+  const change = bookmarkStep(2, false, "B");
+  const count = async (rows) => (await searchLog("", async () => rows)).length;
+  for (const patch of [
+    { cycle: 2 },
+    { source: "Chrome" },
+    { revision: 5 },
+    { time: 999 },
+    { time: 11001 },
+    { bookmark: null },
+    { bookmark: { ...change.bookmark, id: "b" } },
+    { incident: "hold" },
+    { kind: "blocked" },
+    ...["blocked", "failed", "unpaired", "paused"].map((status) => ({ results: [{ status }] })),
+    { results: [{ status: "caughtUp", recovery: { revision: 3 } }] },
+  ]) {
+    assert.equal(await count([{ ...change, ...patch }, add]), 2, JSON.stringify(patch));
+    if (!patch.time) assert.equal(await count([change, { ...add, ...patch }]), 2, JSON.stringify(patch));
+  }
+  const next = bookmarkStep(3, false, "C");
+  assert.equal(await count([next, { ...change, source: "Chrome" }, add]), 3);
+  assert.equal(await count([next, { ...change, bookmark: null, title: "删除「A」" }, add]), 3);
+  assert.equal(await count([{ ...next, time: 11001 }, change, add]), 2);
+  assert.equal(await count([next, { ...change, time: 4000 }, add]), 2);
+});
+
+test("bookmark searches match every step, the final title and paths without crossing hidden edits", async () => {
+  const add = bookmarkStep(1, true, "原名");
+  const rename = bookmarkStep(2, false, "新名");
+  const title = "新增「新名」";
+  for (const [query, hits] of [
+    ["新名", [rename]],
+    ["原名", [add]],
+    ["目录", [{ ...rename, hit: "同步目录" }]],
+    [title, []],
+  ]) {
+    const rows = await searchLog(query, async (q) => (q ? hits : [rename, add]));
+    assert.deepEqual(rows.map(logTitle), [title]);
+    assert.deepEqual(rows[0].events, [add, rename]);
+    if (query === "目录") assert.equal(rows[0].hit, "同步目录");
+  }
+  const third = bookmarkStep(3, false, "原名");
+  const result = await searchLog("原名", async (q) =>
+    q ? [third, add] : [third, { ...rename, source: "Chrome" }, add],
+  );
+  assert.deepEqual(result, [third, add]);
+});
+
+test("one bookmark renamed and moved in one read has a specific step title", () => {
+  const step = bookmarkStep(2, false, "阅读", { title: "批量变更 · 2 项" });
+  step.bookmark.combined = true;
+  assert.equal(logTitle(step), "改名并移动「阅读」");
+  assert.equal(logTitle({ ...step, bookmark: null }), "批量变更 · 2 项");
+});

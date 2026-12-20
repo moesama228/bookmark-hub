@@ -936,6 +936,57 @@ mod activity_tests {
         }
     }
     #[test]
+    fn bookmark_log_identifies_only_single_creations_renames_and_moves() {
+        let (hub, a, _, _) = setup();
+        let mut c = hub.lock().unwrap();
+        let mut raw = c.state.clients[0].observed.clone().unwrap();
+        raw.push(add("3", "original"));
+        observe(&mut c, a, raw.clone());
+        let created = activity(&mut c)[0]["bookmark"].clone();
+        assert_eq!(created["added"], true);
+        let id = created["id"].as_str().unwrap();
+        assert_ne!(id, "3");
+        raw[2].title = "renamed".into();
+        observe(&mut c, a, raw.clone());
+        let log = activity(&mut c);
+        assert_eq!(
+            log[0]["bookmark"],
+            json!({"id":id,"added":false,"name":"renamed","combined":false})
+        );
+        assert_eq!(c.action(Action::Recent).unwrap(), json!(log));
+        assert_eq!(
+            c.action(Action::Activity { query: id.into() }).unwrap(),
+            json!([])
+        );
+        raw[2].url = Some("https://example.invalid/new".into());
+        observe(&mut c, a, raw.clone());
+        assert!(activity(&mut c)[0]["bookmark"].is_null());
+        let mut copy = raw[2].clone();
+        copy.id = "4".into();
+        raw.push(copy);
+        observe(&mut c, a, raw.clone());
+        assert_ne!(activity(&mut c)[0]["bookmark"]["id"], id);
+        raw[2].title = "first".into();
+        raw[3].title = "second".into();
+        observe(&mut c, a, raw.clone());
+        assert!(activity(&mut c)[0]["bookmark"].is_null());
+        raw.push(Node {
+            url: None,
+            ..add("5", "folder")
+        });
+        observe(&mut c, a, raw.clone());
+        assert!(activity(&mut c)[0]["bookmark"].is_null());
+        raw[2].parent = "5".into();
+        raw[2].title = "final".into();
+        raw[2..].rotate_left(1);
+        observe(&mut c, a, raw);
+        assert_eq!(
+            activity(&mut c)[0]["bookmark"],
+            json!({"id":id,"added":false,"name":"final","combined":true})
+        );
+    }
+
+    #[test]
     fn overview_shows_only_the_latest_event_and_live_receipts() {
         let (hub, a, b, _) = setup();
         let mut c = hub.lock().unwrap();

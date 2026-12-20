@@ -150,6 +150,7 @@ export type Delivery = {
   reason: string;
 };
 export type Activity = {
+  bookmark?: { id: string; added: boolean; combined: boolean; name: string } | null;
   cycle: number;
   incident: string | null;
   steps: number;

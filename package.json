@@ -1,6 +1,6 @@
 {
   "name": "bookmark-hub",
-  "version": "0.7.12",
+  "version": "0.7.13",
   "private": true,
   "type": "module",
   "scripts": {
@@ -16,7 +16,7 @@
     "test:auto-update": "bash scripts/prepare-test.sh && node tests/auto-update.mjs",
     "test:upgrade": "bash scripts/prepare-test.sh && node tests/upgrade.mjs",
     "test:release": "node tests/release.mjs",
-    "test:e2e": "bash scripts/prepare-test.sh && node tests/browser-restore.mjs && SIMULATE_V1=1 node tests/browser-restore.mjs && node tests/reconnect.mjs && node tests/standby.mjs && node tests/smoke.mjs && node tests/resilience.mjs && node tests/endurance.mjs && node tests/readback.mjs && node tests/desktop.mjs && node tests/desktop-states.mjs && node tests/merge-ui.mjs && node tests/initial-sync.mjs && node tests/ui.mjs && node tests/activity.mjs && node tests/activity-recovery.mjs && node tests/incident.mjs && node tests/performance.mjs",
+    "test:e2e": "bash scripts/prepare-test.sh && node tests/browser-restore.mjs && SIMULATE_V1=1 node tests/browser-restore.mjs && node tests/reconnect.mjs && node tests/standby.mjs && node tests/smoke.mjs && node tests/resilience.mjs && node tests/endurance.mjs && node tests/readback.mjs && node tests/desktop.mjs && node tests/desktop-states.mjs && node tests/merge-ui.mjs && node tests/initial-sync.mjs && node tests/ui.mjs && node tests/activity.mjs && node tests/activity-creation.mjs && node tests/activity-recovery.mjs && node tests/incident.mjs && node tests/performance.mjs",
     "check:rust": "bash scripts/cargo.sh fmt --all -- --check && bash scripts/cargo.sh clippy --workspace --all-targets --all-features --locked -- -D warnings"
   },
   "dependencies": {

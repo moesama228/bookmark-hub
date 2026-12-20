@@ -5,7 +5,7 @@ import { control, errorText, when } from "./api";
 import { BrowserIcon, Pager, Select, SearchField, Spinner, Warning } from "./ui";
 import { browsers } from "./presentation";
 import { Detail } from "./activityDetail";
-import { duration, logTitle, searchLog, status, total } from "./activityModel";
+import { type LogEntry, groupLog, duration, logTitle, searchLog, status, total } from "./activityModel";
 
 function Match({ hit, query }: { hit: string; query: string }) {
   const index = hit.toLowerCase().indexOf(query.toLowerCase());
@@ -20,9 +20,10 @@ function Match({ hit, query }: { hit: string; query: string }) {
     </small>
   );
 }
-function Row({ entry, select, query }: { entry: Activity; select: () => void; query: string }) {
+function Row({ entry, select, query }: { entry: LogEntry; select: () => void; query: string }) {
   const [tone, label] = status(entry);
   const isBrowser = browsers.includes(entry.source as BrowserName);
+  const steps = entry.events?.length ?? entry.steps;
   return (
     <button className="event-row" onClick={select}>
       <span className="event-name">
@@ -34,9 +35,9 @@ function Row({ entry, select, query }: { entry: Activity; select: () => void; qu
         <span className="rowtitle">
           <span className="log-title">
             <b title={logTitle(entry)}>{logTitle(entry)}</b>
-            {entry.steps > 1 && (
-              <span className="linked" title="查看关联事件">
-                <GitBranch /> {entry.steps}
+            {steps > 1 && (
+              <span className="linked" title={entry.events ? "查看收藏过程" : "查看关联事件"}>
+                <GitBranch /> {steps}
               </span>
             )}
           </span>
@@ -48,29 +49,41 @@ function Row({ entry, select, query }: { entry: Activity; select: () => void; qu
         </span>
       </span>
       <span className={"outcome " + tone}>{label}</span>
-      <span className="elapsed">{duration(total(entry))}</span>
+      <span className="elapsed" title={entry.events ? "从新增到最后确认，包含编辑时间" : undefined}>
+        {duration(total(entry))}
+      </span>
       <ChevronRight />
     </button>
   );
 }
+function selectedRow(rows: LogEntry[] | undefined, selected: LogEntry) {
+  return (
+    rows?.find((row) => row.id === selected.id || row.events?.some((step) => step.id === selected.id)) ??
+    selected
+  );
+}
+
 export function Latest({ data, more }: { data: Status; more: () => void }) {
-  const [latest, setLatest] = useState<Activity>();
-  const [selected, select] = useState<Activity>();
+  const [rows, setRows] = useState<LogEntry[]>([]);
+  const latest = rows[0];
+  const [selected, select] = useState<LogEntry>();
   const online = data.clients.map((c) => c.id + String(c.online)).join();
   const version = String(data.activityVersion) + online;
+  // A later operation can displace the open bookmark while its receipts are still changing.
+  const readingBookmark = !!selected?.bookmark;
   useEffect(() => {
     let live = true;
-    control<Activity[]>("recent")
+    control<Activity[]>(readingBookmark ? "activity" : "recent")
       .then((rows) => {
-        if (live) setLatest(rows[0]);
+        if (live) setRows(groupLog(rows));
       })
       .catch(() => {
-        if (live) setLatest(undefined);
+        if (live) setRows([]);
       });
     return () => {
       live = false;
     };
-  }, [version]);
+  }, [version, readingBookmark]);
   if (!latest && !selected) return null;
   return (
     <section className="latest">
@@ -87,11 +100,7 @@ export function Latest({ data, more }: { data: Status; more: () => void }) {
         </div>
       )}
       {selected && (
-        <Detail
-          entry={latest?.id === selected.id ? latest : selected}
-          refresh={version}
-          close={() => select(undefined)}
-        />
+        <Detail entry={selectedRow(rows, selected)} refresh={version} close={() => select(undefined)} />
       )}
     </section>
   );
@@ -110,8 +119,8 @@ export function ActivityPage({ data }: { data: Status }) {
   const online = data.clients.map((c) => c.id + String(c.online)).join();
   const root = useRef<HTMLElement>(null);
   const [{ query, source, result, page }, dispatch] = useReducer(filter, initial);
-  const [entries, setEntries] = useState<Activity[]>();
-  const [selected, select] = useState<Activity>();
+  const [entries, setEntries] = useState<LogEntry[]>();
+  const [selected, select] = useState<LogEntry>();
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -223,7 +232,7 @@ export function ActivityPage({ data }: { data: Status }) {
       {selected && (
         <Detail
           refresh={String(data.activityVersion) + online}
-          entry={entries?.find((e) => e.id === selected.id) || selected}
+          entry={selectedRow(entries, selected)}
           close={() => select(undefined)}
         />
       )}

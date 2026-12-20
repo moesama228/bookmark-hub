@@ -466,17 +466,17 @@ impl Core {
             Action::Recent => {
                 return self
                     .store
-                    .activity("", None, &self.online, self.state.paused, Some(1));
+                    .activity("", None, &self.online, self.state.paused, true);
             }
             Action::Activity { query } => {
                 return self
                     .store
-                    .activity(&query, None, &self.online, self.state.paused, None);
+                    .activity(&query, None, &self.online, self.state.paused, false);
             }
             Action::ActivityTrail { id } => {
                 return self
                     .store
-                    .activity("", Some(id), &self.online, self.state.paused, None);
+                    .activity("", Some(id), &self.online, self.state.paused, false);
             }
             Action::ActivityDetail { id } => return self.store.activity_detail(id),
             Action::Archives => return self.store.archives(self.state.cycle),

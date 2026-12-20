@@ -211,31 +211,52 @@ impl Store {
         related_to: Option<u64>,
         online: &HashMap<Uuid, Uuid>,
         paused: bool,
-        limit: Option<i64>,
+        recent: bool,
     ) -> Result<Value> {
         // Search display values only. Do not match JSON keys or internal identifiers.
         let mut stmt=self.0.prepare("SELECT id,at,revision,kind,source,title,note,
             CASE WHEN ?1='' OR instr(lower(title),lower(?1))>0 OR instr(lower(source),lower(?1))>0 THEN NULL
             WHEN instr(lower(note),lower(?1))>0 THEN note
             ELSE (SELECT atom FROM json_tree(activity.changes)
-              WHERE type='text' AND instr(lower(atom),lower(?1))>0 LIMIT 1) END AS hit
+              WHERE type='text' AND key <> 'bookmarkId' AND instr(lower(atom),lower(?1))>0 LIMIT 1) END AS hit
             ,link.incident,link.inferred,
             (SELECT count(*) FROM activity_link peer WHERE peer.incident=link.incident),
             (SELECT count(*)+1 FROM cycles WHERE last_event<activity.id)
+            ,CASE WHEN kind='edit' AND json_extract(changes,'$[0].bookmarkId') IS NOT NULL
+              THEN json_extract(changes,'$[0].bookmarkId','$[0].kind','$[0].after.name','$[1].kind') END
             FROM activity LEFT JOIN activity_link link ON link.entry=activity.id
             WHERE (?2 IS NULL OR activity.id=?2 OR link.incident=(SELECT incident FROM activity_link WHERE entry=?2))
             AND (?1='' OR instr(lower(title),lower(?1))>0
              OR instr(lower(source),lower(?1))>0 OR hit IS NOT NULL) ORDER BY id DESC LIMIT ?3")?;
-        let mut rows = stmt.query(params![query.trim(), related_to, limit.unwrap_or(-1)])?;
+        let mut rows = stmt.query(params![
+            query.trim(),
+            related_to,
+            if recent { LIMIT as i64 } else { -1 }
+        ])?;
         let mut results = self.0.prepare(
             "SELECT d.client,d.name,d.root,d.status,d.elapsed,d.reason,r.revision,r.confirmed_at
             FROM delivery d LEFT JOIN delivery_recovery r ON r.entry=d.entry AND r.client=d.client
             WHERE d.entry=? ORDER BY d.rowid",
         )?;
-        let mut out = vec![];
+        let mut out: Vec<Value> = vec![];
         while let Some(r) = rows.next()? {
             let id = r.get::<_, u64>(0)?;
             let time = r.get::<_, u64>(1)?;
+            let bookmark = match r.get::<_, Option<String>>(12)? {
+                Some(raw) => {
+                    let (id, kind, name, second): (String, String, String, Option<String>) =
+                        serde_json::from_str(&raw)?;
+                    json!({"id":id,"added":kind=="新增","name":name,"combined":second.is_some()})
+                }
+                None => Value::Null,
+            };
+            // On the overview, read back only as far as a possible creation.
+            if recent
+                && let Some(last) = out.last()
+                && last["bookmark"]["id"] != bookmark["id"]
+            {
+                break;
+            }
             let mut targets = vec![];
             let mut delivery = results.query([id])?;
             while let Some(t) = delivery.next()? {
@@ -261,7 +282,10 @@ impl Store {
                     "elapsed":elapsed,"reason":t.get::<_,String>(5)?}));
             }
             out.push(json!({"cycle":r.get::<_,u64>(11)?,"incident":r.get::<_,Option<String>>(8)?,"inferred":r.get::<_,Option<bool>>(9)?.unwrap_or(false),"steps":r.get::<_,usize>(10)?,"id":id,"time":r.get::<_,u64>(1)?,"revision":r.get::<_,u64>(2)?,"kind":r.get::<_,String>(3)?,
-              "source":r.get::<_,String>(4)?,"title":r.get::<_,String>(5)?,"note":r.get::<_,String>(6)?,"hit":r.get::<_,Option<String>>(7)?,"results":targets}));
+              "source":r.get::<_,String>(4)?,"title":r.get::<_,String>(5)?,"note":r.get::<_,String>(6)?,"hit":r.get::<_,Option<String>>(7)?,"results":targets,"bookmark":bookmark}));
+            if recent && bookmark["added"] != false {
+                break;
+            }
         }
         if related_to.is_some() {
             out.reverse();
@@ -274,7 +298,11 @@ impl Store {
                 .query_row("SELECT changes FROM activity WHERE id=?", [id], |r| {
                     r.get(0)
                 })?;
-        Ok(serde_json::from_str(&raw)?)
+        let mut changes: Vec<Value> = serde_json::from_str(&raw)?;
+        if let Some(first) = changes.first_mut().and_then(Value::as_object_mut) {
+            first.remove("bookmarkId");
+        }
+        Ok(Value::Array(changes))
     }
 }
 
@@ -358,6 +386,23 @@ impl Event {
         let d = Delta::between(before, after);
         let a = Index::new(before);
         let b = Index::new(after);
+        // Only a single bookmark may be grouped. Rename and move can arrive together.
+        // Older records have no identity hint and must never be matched by URL alone.
+        let bookmark = if self.kind == "edit" && d.removed.is_empty() && d.reordered.is_empty() {
+            let mut ids = d.added.iter().chain(&d.changed).chain(&d.moved);
+            ids.next()
+                .filter(|id| ids.all(|other| other == *id))
+                .filter(|id| {
+                    let url = b.by_id[id.as_str()].url.as_ref();
+                    url.is_some()
+                        && a.by_id
+                            .get(id.as_str())
+                            .is_none_or(|old| old.url.as_ref() == url)
+                })
+                .cloned()
+        } else {
+            None
+        };
         for (kind, ids) in [
             ("新增", d.added),
             ("删除", d.removed),
@@ -374,6 +419,9 @@ impl Event {
                 self.changes
                     .push(json!({"kind":kind,"before":old,"after":new}));
             }
+        }
+        if let Some(id) = bookmark {
+            self.changes[0]["bookmarkId"] = json!(id);
         }
     }
     fn summarize(&mut self) {

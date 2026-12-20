@@ -45,7 +45,14 @@ export function duration(ms: number | null) {
   if (ms < 3600000) return Math.floor(ms / 60000) + " 分 " + Math.floor((ms / 1000) % 60) + " 秒";
   return Math.floor(ms / 3600000) + " 小时 " + Math.floor((ms / 60000) % 60) + " 分";
 }
-export function total(e: Activity) {
+export type LogEntry = Activity & { events?: Activity[] };
+
+export function total(e: LogEntry): number | null {
+  if (e.events) {
+    const durations = e.events.map(total);
+    if (durations.some((ms) => ms === null)) return null;
+    return Math.max(...e.events.map((step, i) => step.time - e.time + durations[i]!));
+  }
   const completed = e.results.filter((r) => r.status !== "skipped" && r.status !== "unchanged");
   if (!completed.length || completed.some((r) => r.elapsed === null)) return null;
   return Math.max(...completed.map((r) => r.elapsed!));
@@ -57,25 +64,76 @@ export function held(e: Activity) {
 
 const cancelPrefix = "取消预览 · ";
 export function logTitle(entry: Activity) {
+  if (entry.bookmark?.combined) return "改名并移动「" + entry.bookmark.name + "」";
   return entry.kind === "cancel" ? cancelPrefix + entry.title : entry.title;
 }
 
-// The prefix is added by the UI, never stored with the event. For searches
-// that can start in it, include visible titles alongside the Hub's deep hits.
-export async function searchLog(query: string, read: (text: string) => Promise<Activity[]>) {
-  const text = query.trim().toLowerCase();
-  if (!text || !cancelPrefix.includes(text[0])) return read(query);
-  const [hits, recent] = await Promise.all([read(query), read("")]);
-  const matches = new Map(hits.map((row) => [row.id, row]));
-  for (const row of recent) {
-    if (row.kind === "cancel" && logTitle(row).toLowerCase().includes(text)) matches.set(row.id, row);
+function groupable(e: Activity) {
+  return (
+    e.kind === "edit" &&
+    !e.incident &&
+    e.results.length > 0 &&
+    e.results.every(
+      (r) => !r.recovery && ["verified", "caughtUp", "offline", "pending"].includes(r.status),
+    )
+  );
+}
+
+// Read consecutive edits oldest first. Keep the raw events available for the detail view.
+export function groupLog(rows: Activity[]): LogEntry[] {
+  const log: LogEntry[] = [];
+  for (const row of [...rows].reverse()) {
+    const previous = log.at(-1);
+    const mark = row.bookmark;
+    if (
+      previous?.bookmark?.added &&
+      mark &&
+      !mark.added &&
+      previous.bookmark.id === mark.id &&
+      groupable(previous) &&
+      groupable(row) &&
+      previous.source === row.source &&
+      previous.cycle === row.cycle &&
+      row.id === previous.id + 1 &&
+      row.revision === previous.revision + 1 &&
+      row.time >= (previous.events?.at(-1) ?? previous).time &&
+      row.time - previous.time <= 10_000
+    ) {
+      const events = previous.events ?? [previous];
+      events.push(row);
+      log[log.length - 1] = {
+        ...row,
+        time: previous.time,
+        bookmark: previous.bookmark,
+        title: "新增「" + mark.name + "」",
+        events,
+      };
+    } else log.push(row);
   }
-  return [...matches.values()].sort((a, b) => b.id - a.id);
+  return log.reverse();
+}
+
+// Match against the complete sequence so a search cannot hide a separating event.
+// The Hub searches paths and URLs; the desktop also knows the composed titles.
+export async function searchLog(
+  query: string,
+  read: (text: string) => Promise<Activity[]>,
+): Promise<LogEntry[]> {
+  const text = query.trim().toLowerCase();
+  if (!text) return groupLog(await read(""));
+  const [hits, rows] = await Promise.all([read(query), read("")]);
+  const matches = new Map(hits.map((row) => [row.id, row]));
+  return groupLog(rows).flatMap((row) => {
+    const match = (row.events ?? [row]).map((step) => matches.get(step.id)).find(Boolean);
+    if (logTitle(row).toLowerCase().includes(text)) return [row];
+    if (!match) return [];
+    return row.events ? [{ ...row, hit: match.hit || match.title }] : [match];
+  });
 }
 
 export function actionName(e: Activity) {
   if (e.kind === "cancel") return "取消处理预览";
-  return held(e) ? e.source + " · " + e.title : e.title;
+  return held(e) ? e.source + " · " + e.title : logTitle(e);
 }
 
 // Canceled previews are not decisions. Never infer a resolution from the last

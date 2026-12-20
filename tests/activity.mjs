@@ -62,6 +62,9 @@ try {
   await e.pair(ego, "Ego Lite", other);
   await e.apply({ kind: "join", primary: a.id });
   await e.sync();
+  // Keep pagination exercised even after grouping two rows.
+  await e.admin("scan");
+  await e.sync();
   await add(edge, "今日早报", folder, "https://example.invalid/news");
   await e.sync(3, 2);
   await ego.evaluate(async () =>
@@ -70,13 +73,39 @@ try {
   await e.sync(3, 3);
   const child = await add(chrome, "test-child");
   await e.sync(3, 4);
-  const site = await add(chrome, "项目主页", "1", "https://example.invalid/project");
+  const site = await add(chrome, "默认标题", "1", "https://example.invalid/project");
   await e.sync(3, 5);
   await chrome.evaluate(
-    ([id, parentId]) => chrome.bookmarks.move(id, { parentId }),
+    async ([id, parentId]) => {
+      await chrome.bookmarks.update(id, { title: "项目主页" });
+      await chrome.bookmarks.move(id, { parentId });
+    },
     [site.id, child.id],
   );
   await e.sync(3, 6);
+  const combined = ui.locator("button.event-row").filter({ hasText: "新增「项目主页」" });
+  await combined.waitFor();
+  assert.equal(await ui.locator("button.event-row").filter({ hasText: "默认标题" }).count(), 0);
+  await click("同步概览");
+  await combined.waitFor();
+  await combined.click();
+  await ui.locator(".trail-step").first().waitFor();
+  assert.equal(await ui.locator(".trail-step").count(), 2);
+  await ui.locator(".move-summary").filter({ hasText: "test-child" }).waitFor();
+  assert.equal(await ui.locator(".receipt-status.verified").count(), 3);
+  await ui.locator(".trail-step").filter({ hasText: "改名并移动「项目主页」" }).waitFor();
+  await shot("bookmark-steps");
+  await ui.locator(".trail-step").filter({ hasText: "默认标题" }).click();
+  await ui.getByText("新增书签", { exact: true }).waitFor();
+  assert.equal(await ui.locator(".receipt-status.verified").count(), 3);
+  await ui.locator(".diagnostics summary").click();
+  await ui.locator(".diagnostics dd").filter({ hasText: "v5" }).waitFor();
+  await click("关闭");
+  await click("操作日志");
+  await ui.getByLabel("搜索操作日志").fill("默认标题");
+  await waitFor(async () => (await ui.locator("button.event-row").count()) === 1);
+  await combined.waitFor();
+  await click("重置筛选");
   const reorder = (page, index) =>
     page.evaluate(
       async (index) =>
@@ -104,7 +133,18 @@ try {
         row.results.every((t) => t.status === "verified" && Number.isInteger(t.elapsed)),
     ),
   );
-  assert.equal((await e.admin("history")).length, 10);
+  const snapshots = await e.admin("history");
+  assert.equal(snapshots.filter((s) => !s.pinned).length, 7);
+  assert.equal(snapshots.filter((s) => s.source?.original).length, 3);
+  // A simultaneous rename and move protects the source and both recipients.
+  assert.deepEqual(
+    snapshots
+      .filter((s) => s.pinned && !s.source.original)
+      .map((s) => s.label)
+      .sort(),
+    ["Chrome · 批量变更前", "Edge · 批量写入前", "Ego Lite · 批量写入前"],
+  );
+  assert.equal(snapshots.length, 13);
   assert.deepEqual(await tree(edge, folder), await tree(ego, other));
   await ui.locator("button.event-row").first().filter({ hasText: "调整" }).waitFor();
   await shot("activity");
@@ -122,7 +162,7 @@ try {
   await ui.keyboard.press("Escape");
   await ui.getByLabel("操作来源").selectOption("Chrome");
   await ui.getByLabel("搜索操作日志").fill("test-child");
-  const move = ui.locator("button.event-row").filter({ hasText: "移动" });
+  const move = combined;
   await move.waitFor();
   await waitFor(async () => (await ui.locator("button.event-row").count()) === 2);
   assert.equal(await move.locator("mark").innerText(), "test-child");
@@ -219,11 +259,12 @@ try {
     ),
   );
   console.log(
-    "7 edits, 21 verified results, 10 snapshots, blocked & canceled, filters, pagination, layouts and axe passed",
+    "7 edits, 21 verified results, 13 snapshots, blocked & canceled, filters, pagination, layouts and axe passed",
   );
   // Build the previous schema only inside the synthetic fixture. Include an
   // unresolved hold: its original timing must never be invented on upgrade.
   const history = await e.admin("history");
+  assert.deepEqual(history, snapshots);
   const scopes = async () => Promise.all([tree(edge, folder), tree(ego, other), tree(chrome)]);
   const native = await scopes();
   await e.stop();
@@ -268,7 +309,7 @@ try {
   await shot("activity-legacy");
   assert.deepEqual(errors, []);
   console.log(
-    "v2 upgrade held; v2 copy, 10 snapshots and all scopes unchanged. 7 imported changes + 1 unresolved hold.",
+    "v2 upgrade held; v2 copy, 13 snapshots and all scopes unchanged. 7 imported changes + 1 unresolved hold.",
   );
 } finally {
   await writeFile(results + "/activity-checks.json", JSON.stringify(checks, null, 2));

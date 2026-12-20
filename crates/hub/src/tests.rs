@@ -790,7 +790,7 @@ fn old_holds_require_same_cycle_pairing_and_verified_revision() {
         assert_eq!(store.snapshot(1).unwrap(), rows(4));
         let read = |store: &Store| {
             store
-                .activity("", None, &HashMap::new(), false, None)
+                .activity("", None, &HashMap::new(), false, false)
                 .unwrap()
         };
         let log = read(&store);
