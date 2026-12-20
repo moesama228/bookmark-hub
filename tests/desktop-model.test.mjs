@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { versionHistory } from "../apps/desktop/src/historyModel.ts";
 import { accentPalette } from "../apps/desktop/src/accent.ts";
 import { overview, canReview, mixedRoots, storage } from "../apps/desktop/src/presentation.ts";
 import {
@@ -7,6 +8,7 @@ import {
   related,
   status,
   total,
+  groupLog,
   searchLog,
   logTitle,
 } from "../apps/desktop/src/activityModel.ts";
@@ -366,4 +368,100 @@ test("one bookmark renamed and moved in one read has a specific step title", () 
   step.bookmark.combined = true;
   assert.equal(logTitle(step), "改名并移动「阅读」");
   assert.equal(logTitle({ ...step, bookmark: null }), "批量变更 · 2 项");
+});
+
+test("version history uses the pre-add snapshot and keeps each intermediate restore target", () => {
+  const steps = [
+    bookmarkStep(3, false, "阅读", { title: "移动「阅读」" }),
+    bookmarkStep(2, false, "阅读"),
+    bookmarkStep(1, true, "默认名称"),
+  ];
+  const versions = [3, 2, 1].map((revision) => ({
+    cycle: 1,
+    id: revision * 4,
+    revision,
+    label: "Edge",
+    pinned: false,
+  }));
+  const log = groupLog(steps);
+  const rows = versionHistory(versions, log);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].item, versions[2]);
+  assert.equal(rows[0].before, "新增「阅读」");
+  assert.deepEqual(
+    rows[0].intermediate.map((r) => [r.item.id, logTitle(r.after)]),
+    [
+      [8, "新增「默认名称」"],
+      [12, "修改「阅读」"],
+    ],
+  );
+});
+
+test("version history leaves incomplete groups, older cycles and unverified operations separate", () => {
+  const add = bookmarkStep(1, true, "A");
+  const update = bookmarkStep(2, false, "B");
+  const first = { cycle: 1, id: 4, revision: 1, label: "Edge", pinned: false };
+  const second = { ...first, id: 9, revision: 2 };
+  const pinned = { ...first, pinned: true, id: 7 };
+  const log = groupLog([update, add]);
+  for (const items of [
+    [second],
+    [first],
+    [second, { ...first, cycle: 2 }],
+    [second, { ...first, label: "Chrome" }],
+    [second, { ...first, revision: 3 }],
+    [second, pinned],
+  ]) {
+    assert.deepEqual(
+      versionHistory(items, log),
+      items.filter((s) => !s.pinned).map((item) => ({ item })),
+    );
+  }
+  const archive = { ...first, cycle: 2, id: 15 };
+  const rows = versionHistory([archive, second, pinned, first], log);
+  assert.deepEqual(
+    rows.map((r) => r.item.id),
+    [15, 4],
+  );
+  assert.equal(rows[1].intermediate[0].item, second);
+  for (const patch of [
+    { source: "Chrome" },
+    { time: 11001 },
+    { bookmark: null },
+    { results: [{ status: "blocked" }] },
+    { results: [{ status: "failed" }] },
+  ]) {
+    const separate = groupLog([{ ...update, ...patch }, add]);
+    assert.equal(versionHistory([second, first], separate).length, 2);
+  }
+});
+
+test("version history keeps adjacent creations independent, including at a page boundary", () => {
+  const versions = Array.from({ length: 13 }, (_, offset) => ({
+    cycle: 1,
+    id: 113 - offset,
+    revision: 13 - offset,
+    label: "Edge",
+    pinned: false,
+  }));
+  const log = groupLog([
+    bookmarkStep(4, false, "D"),
+    bookmarkStep(3, true, "C"),
+    bookmarkStep(2, false, "B"),
+    bookmarkStep(1, true, "A"),
+  ]);
+  const rows = versionHistory(versions, log);
+  assert.equal(rows.length, 11);
+  assert.deepEqual(
+    rows.slice(9).map((r) => [r.before, r.item.revision, r.intermediate[0].item.revision]),
+    [
+      ["新增「D」", 3, 4],
+      ["新增「B」", 1, 2],
+    ],
+  );
+  const original = rows.flatMap((row) => [
+    ...(row.intermediate ?? []).map((step) => step.item),
+    row.item,
+  ]);
+  assert.deepEqual(original, versions);
 });

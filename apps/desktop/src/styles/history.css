@@ -16,7 +16,7 @@
   grid-template-columns: 32px minmax(0, 1fr) auto auto;
 }
 .archive-list .row + .row,
-.history-row + .history-row {
+:is(.history-row, .history-group) + :is(.history-row, .history-group) {
   border-top: 1px solid var(--line);
 }
 .history-icon,
@@ -48,4 +48,31 @@
   .history-row .changes {
     text-align: right;
   }
+}
+.history-group .history-row {
+  white-space: normal;
+  border-radius: 0;
+}
+.history-group .history-row:hover {
+  background: var(--hover);
+}
+.history-group .history-row:focus-visible {
+  outline-offset: -2px;
+}
+.history-group > .history-row {
+  padding-bottom: 5px;
+}
+.history-toggle {
+  margin: 0 0 7px 54px;
+}
+.history-toggle svg {
+  width: 14px;
+  height: 14px;
+}
+.history-toggle[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+.history-intermediate {
+  margin-left: 31px;
+  border-left: 2px solid var(--line);
 }
