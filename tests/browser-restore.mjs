@@ -188,9 +188,10 @@ try {
   const beforeRestart = await e.admin("activity");
   await e.stop();
   await e.start();
-  assert.deepEqual(await e.admin("activity"), beforeRestart);
+  // The log includes live connection state. Compare once both clients are back.
   await waitFor(async () => (await e.admin("status")).clients.every((c) => c.online));
   assert.equal((await e.admin("status")).clients.length, 2);
+  assert.deepEqual(await e.admin("activity"), beforeRestart);
   assert.equal((await e.admin("status")).revision, 2);
   assert.deepEqual(await tree(chrome), []);
   if (legacy) {
