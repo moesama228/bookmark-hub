@@ -3,7 +3,7 @@
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { readFile, mkdtemp, mkdir, rm } from "node:fs/promises";
+import { readFile, writeFile, readdir, mkdtemp, mkdir, rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 const root = path.resolve(import.meta.dirname, "..");
@@ -12,10 +12,24 @@ const version = JSON.parse(await readFile(root + "/package.json", "utf8")).versi
 assert.match(version, /^\d+\.\d+\.\d+$/);
 const release = root + "/release/" + version;
 const built = root + "/apps/extension/.output-v4/chrome-mv3";
-assert(
-  existsSync(built + "/manifest.json"),
-  "缺少连接器对照文件，请先运行 npm ci 和 npm run extension。",
-);
+const digestPath = release + "/connector.sha256";
+async function connectorDigest(folder) {
+  const hash = createHash("sha256");
+  const entries = await readdir(folder, { recursive: true, withFileTypes: true });
+  const files = entries
+    .filter((entry) => entry.isFile())
+    .map((entry) => path.join(entry.parentPath, entry.name))
+    .sort();
+  for (const file of files) {
+    hash.update(path.relative(folder, file)).update("\0");
+    hash.update(
+      createHash("sha256")
+        .update(await readFile(file))
+        .digest(),
+    );
+  }
+  return hash.digest("hex");
+}
 const run = (file, args) => execFileSync(file, args, { encoding: "utf8", cwd: release }).trim();
 await mkdir(root + "/test-results", { recursive: true });
 const temp = await mkdtemp(root + "/test-results/release-check-");
@@ -33,7 +47,12 @@ try {
   const cfg = JSON.parse(await readFile(root + "/apps/desktop/src-tauri/tauri.conf.json", "utf8"));
   assert.equal(prop("LSMinimumSystemVersion"), cfg.bundle.macOS.minimumSystemVersion);
   const connector = app + "/Contents/Resources/connector";
-  run("/usr/bin/diff", ["-qr", connector, built]);
+  if (existsSync(digestPath)) {
+    assert.equal(await connectorDigest(connector), (await readFile(digestPath, "utf8")).trim());
+  } else {
+    assert(existsSync(built + "/manifest.json"), "缺少连接器对照文件，请先运行 npm run extension。");
+    run("/usr/bin/diff", ["-qr", connector, built]);
+  }
   const manifest = JSON.parse(await readFile(connector + "/manifest.json", "utf8"));
   assert.equal(manifest.version, version);
   assert.equal(manifest.key, identity.key);
@@ -71,6 +90,9 @@ try {
     "IDLE_LAUNCH",
   ])
     assert(!binary.includes(flag), "Test hook in release: " + flag);
+  if (process.argv[2] === "--record-connector") {
+    await writeFile(digestPath, (await connectorDigest(built)) + "\n", { flag: "wx" });
+  }
   console.log(
     "Release",
     version,

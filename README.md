@@ -27,12 +27,18 @@
 **从源码构建** 需要 Xcode 命令行工具、稳定版 Rust 和 npm。Node.js 需支持直接加载 TypeScript 和 `node:sqlite`。在仓库根目录运行以下命令。
 
 ```sh
-npm ci
 npm run bundle
-npm run test:release
 ```
 
-在 `release/<版本号>/` 中找到 `Bookmark Hub.app`。应用使用本机临时签名，未经 Apple 公证。验包不会启动应用。
+首次打包自动准备依赖，验包通过后在 `release/<版本号>/` 生成应用和 ZIP。应用使用本机临时签名，未经 Apple 公证。可用 `npm run test:release` 再次验包，不会启动应用。
+
+### 打包缓存与磁盘清理
+
+日常用 `npm run bundle` 复用依赖和编译结果。怀疑缓存异常时用 `npm run bundle:clean` 清空后重编。
+
+**暂时不开发时**，等打包结束，在仓库根目录运行 `npm run cache:clean`。它只删除 `.local/build.noindex/`，不重新编译，保留发布包、已安装应用、书签和备份。下次打包会自动重建缓存。可先用 `du -sh .local/build.noindex` 查看占用。
+
+如果还在根目录运行过开发测试，`target/` 和 `node_modules/` 会另外占用空间。停止开发任务后，可用 `bash scripts/cargo.sh clean --target-dir "$PWD/target"` 清理前者，在访达中将根目录的 `node_modules/` 移至废纸篓。下次开发前运行 `npm ci`。请勿整目录删除 `.local/`。
 
 ## 首次同步
 

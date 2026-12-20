@@ -37,6 +37,7 @@
 - 快测：`node --test --test-name-pattern='{target}' tests/connector.test.mjs`、`bash scripts/cargo.sh test --locked -p sync-engine {target}`、`bash scripts/cargo.sh test --locked -p hub {target}`，将占位符换成用例名，确认命中数大于零。
 - 门禁：`npm test && npm run check:rust`
 - 重测：`npm run test:e2e`、`npm run test:native`、`npm run test:soak`
-- 验收：`npm run bundle && npm run test:release`，同版打包会更新本地发布文件，先留存需要对比的旧包。
+- 发布用 `npm run bundle`，在固定目录 `.local/build.noindex/` 复用依赖和编译结果，验包通过后更新同版发布文件。先留存需要对比的旧包。可用 `npm run test:release` 复验。
+- 日常保留打包缓存，避免每次另建临时仓库打包。缓存异常时用 `npm run bundle:clean` 重编。用户要求释放空间时用 `npm run cache:clean`，其他开发缓存见 [磁盘清理](README.md#打包缓存与磁盘清理)。
 - 发布或升级后，清理旧版、构建和验包副本的应用注册与搜索索引，确认搜索结果只指向已安装的正式应用。保留固定目录连接器和已校验的安装包。
-- 高风险：`crates/sync-engine/src/`、`crates/hub/src/`、`apps/extension/bookmarks.ts`、`apps/extension/entrypoints/background.ts`、`packages/protocol/`、`apps/desktop/src-tauri/src/`、`scripts/bundle.sh`
+- 高风险：`crates/sync-engine/src/`、`crates/hub/src/`、`apps/extension/bookmarks.ts`、`apps/extension/entrypoints/background.ts`、`packages/protocol/`、`apps/desktop/src-tauri/src/`、`scripts/bundle.sh`、`scripts/bundle.mjs`
